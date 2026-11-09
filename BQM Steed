@@ -1,0 +1,1111 @@
+--=====================================================================
+--  AUTO FISH LEVEL  (WindUI)
+--  ลำดับ: ฟามเงินด้วยสเต็ก -> ฝาก ATM -> ถอน 5500 -> ซื้อเบ็ด+เหยื่อ
+--         -> ถือเบ็ด -> ตกปลาตามเลเวล -> เหยื่อหมดไปขายปลา/ฝาก/ซื้อเหยื่อใหม่
+--=====================================================================
+local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+
+local Players      = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local RS           = game:GetService("ReplicatedStorage")
+local player       = Players.LocalPlayer
+
+--// กันรันซ้ำ
+local env = (getgenv and getgenv()) or _G
+env.AF_RUN_ID = (env.AF_RUN_ID or 0) + 1
+local RUN_ID = env.AF_RUN_ID
+local function alive() return env.AF_RUN_ID == RUN_ID end
+if env.AF_WINDOW then pcall(function() env.AF_WINDOW:Destroy() end) end
+for _, n in ipairs({ "AutoFishStatus" }) do
+    local o = player:WaitForChild("PlayerGui"):FindFirstChild(n)
+    if o then o:Destroy() end
+end
+
+--=====================================================================
+--  CONFIG
+--=====================================================================
+local V = Vector3.new
+
+local CFG = {
+    TARGET_MONEY = 5500,   -- เงินที่ต้องมีก่อนซื้อเบ็ด (ถอนครั้งเดียว)
+    DEPOSIT_AT   = 600,    -- เงินสดถึงเท่านี้ให้ไปฝาก (ตอนฟามเงิน)
+    BAIT_PRICE   = 45,     -- ราคาเหยื่อต่ออัน
+    BAIT_COUNT   = 11,     -- จำนวนเหยื่อที่ซื้อแต่ละครั้ง (ปรับได้ใน UI)
+    SPEED        = 150,    -- ความเร็วเดินทั่วไป
+    SPEED_ACCEPT = 50,     -- ความเร็วตอนไปรับงานคุก
+    ROD_ID       = "FishingRodUltimate",
+    BAIT_ID      = "PrawntecUltimate",
+    BAIT_MATCH   = "prawn", -- ชื่อ Tool เหยื่อ (ตัวพิมพ์เล็ก) ไว้นับเหยื่อในตัว
+    ROD_SLOT     = 2,
+    SELL_WAIT    = 4,      -- ยืนรอที่จุดขายปลากี่วิก่อนขาย
+    SHOP_WAIT    = 4,      -- ยืนรอที่ร้านกี่วิก่อนซื้อ (server บังคับให้อยู่ที่ร้านสักพัก)
+    WAIT_BEFORE_REMOTE = 8,
+    AFTER_FINISH_WAIT  = 3,
+}
+
+local P = {
+    COOK_ACCEPT = V(-238.11, 256.15, 340.17),
+    COOK_FRIDGE = V(-277.66, 256.15, 337.00),
+    COOK_GRILL  = V(-266.41, 256.15, 337.14),
+    ATM         = V(-224.98, 254.90, 485.51),
+    SHOP        = V(-136.71, 255.08, 153.30),
+    SELL        = V(-253.15, 256.08, 381.65),
+}
+
+-- โซนตกปลา (minLv = เลเวลต่ำสุดที่ใช้โซนนี้) ช่วง 20-25 ใช้โซน 2 ต่อ
+local ZONES = {
+    { name = "โซน 1 (Lv 1-9)",  minLv = 1,
+      stand = V(106.90, 243.49, -793.63),
+      cast  = V(138.88841247558594, 239.48710632324219, -825.2811279296875) },
+    { name = "โซน 2 (Lv 10-24)", minLv = 10,
+      stand = V(451.18, 216.17, -891.34),
+      cast  = V(481.9892578125, 212.169921875, -924.13189697265625) },
+    { name = "โซน 3 (Lv 25+)",  minLv = 25,
+      stand = V(-431.80, 233.95, 849.43),
+      cast  = V(-453.96371459960938, 229.82894897460938, 809.87103271484375) },
+}
+
+--=====================================================================
+--  REMOTES
+--=====================================================================
+local FishingRemote = RS:WaitForChild("MD_FishingRemote", 10)
+local ATMRemote     = RS:WaitForChild("MD_ATMRemote", 10)
+local RentalRemote  = RS:WaitForChild("MD_HouseRentalRemote", 10)
+local ItemsEvent    = RS:WaitForChild("MD_ItemsEvent", 10)
+local CookRemote    = RS:WaitForChild("MD_CookRemote", 10)
+local CashFX        = RS:WaitForChild("MD_CashPickupFX", 10)
+
+if RentalRemote then
+    pcall(function()
+        RentalRemote.OnClientEvent:Connect(function(...)
+            if not alive() then return end
+            local parts = {}
+            for _, v in ipairs({ ... }) do table.insert(parts, tostring(v)) end
+            print("[AutoFish] 🏪 Rental:", table.concat(parts, " | "))
+        end)
+    end)
+end
+
+--=====================================================================
+--  STATE
+--=====================================================================
+local Window
+local running      = false
+local loopActive   = false
+local activeTween  = nil
+local activeBeam   = nil
+local statusSetter = nil
+local shiftStarted = false
+local rodOwned     = false
+local needSell     = true
+local catchCount   = 0
+local lastEquipTry = 0
+local baitFailCount = 0
+local manualTest = false
+local hasTouchInterest = (type(firetouchinterest) == "function")
+
+--=====================================================================
+--  HELPERS
+--=====================================================================
+local function notify(title, content, dur)
+    pcall(function()
+        WindUI:Notify({ Title = title, Content = content, Duration = dur or 3 })
+    end)
+end
+
+local function setStatus(text, color)
+    if statusSetter then pcall(statusSetter, text, color or Color3.fromRGB(200, 200, 200)) end
+    print("[AutoFish]", text)
+end
+
+local function getCash() return math.floor(tonumber(player:GetAttribute("Cash")) or 0) end
+local function getBank() return math.floor(tonumber(player:GetAttribute("MD_Bank")) or 0) end
+local function getFishLevel() return math.floor(tonumber(player:GetAttribute("MD_FishingLevel")) or 1) end
+local function totalMoney() return getCash() + getBank() end
+
+local function getChar() return player.Character or player.CharacterAdded:Wait() end
+local function getHRP()
+    local c = player.Character
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
+
+local function findTool(pred)
+    for _, container in ipairs({ player:FindFirstChildOfClass("Backpack"), player.Character }) do
+        if container then
+            for _, t in ipairs(container:GetChildren()) do
+                if t:IsA("Tool") and pred(t) then return t end
+            end
+        end
+    end
+    return nil
+end
+
+local function hasRod()
+    return findTool(function(t) return t.Name == CFG.ROD_ID end) ~= nil
+end
+
+local function heldRod()
+    local c = player.Character
+    return c and c:FindFirstChild(CFG.ROD_ID) ~= nil
+end
+
+local function getBaitCount()
+    local n = 0
+    for _, container in ipairs({ player:FindFirstChildOfClass("Backpack"), player.Character }) do
+        if container then
+            for _, t in ipairs(container:GetChildren()) do
+                if t:IsA("Tool")
+                    and t:GetAttribute("MD_FarmItem") == true
+                    and t.Name:lower():find(CFG.BAIT_MATCH, 1, true) then
+                    n = n + (tonumber(t:GetAttribute("MD_StackCount")) or 1)
+                end
+            end
+        end
+    end
+    return n
+end
+
+local function pickZone(lv)
+    local z = ZONES[1]
+    for _, zz in ipairs(ZONES) do
+        if lv >= zz.minLv then z = zz end
+    end
+    return z
+end
+
+--=====================================================================
+--  MOVEMENT (Tween)
+--=====================================================================
+local function showBeam(fromPos, toPos, duration)
+    if activeBeam and activeBeam.Parent then activeBeam:Destroy() end
+    local dist = (toPos - fromPos).Magnitude
+    if dist < 2 then return end
+    local part = Instance.new("Part")
+    part.Name = "AutoFishGuide"
+    part.Anchored = true; part.CanCollide = false
+    part.CanQuery = false; part.CanTouch = false
+    part.Material = Enum.Material.Neon
+    part.Color = Color3.fromRGB(0, 255, 170)
+    part.Transparency = 0.35
+    part.Size = Vector3.new(0.4, 0.4, dist)
+    part.CFrame = CFrame.lookAt((fromPos + toPos) / 2, toPos)
+    part.Parent = workspace
+    activeBeam = part
+    task.delay(duration + 0.5, function()
+        if part and part.Parent then part:Destroy() end
+    end)
+end
+
+local function tweenWalk(targetPos, speed)
+    local char = getChar()
+    local hrp = char:WaitForChild("HumanoidRootPart", 5)
+    if not hrp then return false end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if hum then hum.WalkSpeed = speed end
+
+    local startPos = hrp.Position
+    local flatDist = (Vector3.new(startPos.X, 0, startPos.Z) - Vector3.new(targetPos.X, 0, targetPos.Z)).Magnitude
+    if flatDist < 2 then
+        pcall(function() hrp.CFrame = CFrame.new(targetPos) end)
+        return true
+    end
+
+    local duration = math.max(flatDist / speed, 0.2)
+    showBeam(startPos, targetPos, duration)
+
+    if activeTween then pcall(function() activeTween:Cancel() end) end
+    activeTween = TweenService:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), { CFrame = CFrame.new(targetPos) })
+    local done = false
+    local conn = activeTween.Completed:Connect(function() done = true end)
+    activeTween:Play()
+
+    local t = 0
+    while not done and t < duration + 5 do
+        task.wait(0.05); t = t + 0.05
+        if not running or not alive() then pcall(function() activeTween:Cancel() end) break end
+        if not hrp or not hrp.Parent then break end
+    end
+    conn:Disconnect(); activeTween = nil
+    if hrp and hrp.Parent then pcall(function() hrp.CFrame = CFrame.new(targetPos) end) end
+    return true
+end
+
+--=====================================================================
+--  COOK (ฟามเงิน)
+--=====================================================================
+local onAccepted
+local FEEDBACK_ACCEPT = "Shift started. Get steak from the fridge."
+
+if CookRemote then
+    CookRemote.OnClientEvent:Connect(function(action, ...)
+        if not alive() then return end
+        local msg = tostring(({ ... })[1] or "")
+        if action == "Feedback" then
+            local lower = msg:lower()
+            if (lower:find("shift started") or lower:find("get steak")) and not shiftStarted then
+                shiftStarted = true
+                if onAccepted then onAccepted() end
+            end
+        end
+    end)
+end
+
+local function resolve(...)
+    local obj = workspace
+    for _, n in ipairs({ ... }) do
+        if type(n) == "number" then obj = obj:GetChildren()[n] else obj = obj:FindFirstChild(n) end
+        if not obj then return nil end
+    end
+    return obj
+end
+
+local function getShiftObj()
+    return resolve("Map", "Tiles", "ShoppingTile", "SteakHouse", "Interior", "SteakHouseBeacon", "TouchPart", "MD_CookShift")
+end
+
+local function getFridgeObj()
+    local interior = resolve("Map", "Tiles", "ShoppingTile", "SteakHouse", "Interior")
+    if not interior then return nil end
+    local fridge = interior:FindFirstChild("Fridge")
+    if not fridge then return nil end
+    local base = fridge:FindFirstChild("Base")
+    if base then return base:FindFirstChild("MD_CookFridge") or base end
+    for _, d in pairs(fridge:GetDescendants()) do
+        if d.Name == "MD_CookFridge" then return d end
+    end
+    return nil
+end
+
+local function objPos(obj)
+    if not obj then return nil end
+    if obj:IsA("BasePart") then return obj.Position end
+    if obj:IsA("Model") then
+        local ok, cf = pcall(function() return obj:GetPivot() end)
+        if ok and cf then return cf.Position end
+    end
+    local par = obj.Parent
+    while par and par ~= workspace do
+        if par:IsA("BasePart") then return par.Position end
+        if par:IsA("Model") then
+            local ok, cf = pcall(function() return par:GetPivot() end)
+            if ok and cf then return cf.Position end
+        end
+        par = par.Parent
+    end
+    return nil
+end
+
+local function getGrillObj()
+    local interior = resolve("Map", "Tiles", "ShoppingTile", "SteakHouse", "Interior")
+    if not interior then return nil end
+    local candidates = {}
+    for _, d in ipairs(interior:GetDescendants()) do
+        if d.Name == "MD_CookGrill" then
+            table.insert(candidates, d)
+        elseif d.Name == "GrillArea" and not d:FindFirstChild("MD_CookGrill", true) then
+            table.insert(candidates, d)
+        end
+    end
+    local best, bestDist
+    for _, c in ipairs(candidates) do
+        local pos = objPos(c)
+        if pos then
+            local dist = (pos - P.COOK_GRILL).Magnitude
+            if not bestDist or dist < bestDist then best, bestDist = c, dist end
+        end
+    end
+    if best then return best, bestDist end
+    local c65 = interior:GetChildren()[65]
+    local ga = c65 and c65:FindFirstChild("GrillArea")
+    if ga then return ga:FindFirstChild("MD_CookGrill") or ga end
+    return nil
+end
+
+local function prepPrompt(p)
+    pcall(function()
+        p.Enabled = true
+        p.RequiresLineOfSight = false
+        p.HoldDuration = 0
+        if p.MaxActivationDistance < 30 then p.MaxActivationDistance = 30 end
+    end)
+end
+
+local function findTouchPart(obj)
+    if obj:IsA("BasePart") then return obj end
+    if obj:IsA("Model") then return obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true) end
+    local inner = obj:FindFirstChildWhichIsA("BasePart", true)
+    if inner then return inner end
+    local par = obj.Parent
+    if par and par:IsA("BasePart") then return par end
+    if par and par:IsA("Model") then return par.PrimaryPart or par:FindFirstChildWhichIsA("BasePart", true) end
+    return nil
+end
+
+local function interact(obj)
+    if not obj then return false end
+    local handled = false
+    if obj:IsA("ProximityPrompt") then
+        prepPrompt(obj); pcall(fireproximityprompt, obj); handled = true
+    elseif obj:IsA("ClickDetector") then
+        pcall(fireclickdetector, obj); handled = true
+    elseif obj:IsA("RemoteEvent") then
+        for _, a in ipairs({ "Start", "Accept", "Begin", "Open", "Trigger" }) do
+            pcall(function() obj:FireServer(a) end)
+        end
+        pcall(function() obj:FireServer() end)
+        handled = true
+    end
+    for _, d in pairs(obj:GetDescendants()) do
+        if d:IsA("ProximityPrompt") then
+            prepPrompt(d); pcall(fireproximityprompt, d); handled = true
+        elseif d:IsA("ClickDetector") then
+            pcall(fireclickdetector, d); handled = true
+        end
+    end
+    if hasTouchInterest then
+        local tp = findTouchPart(obj)
+        local hrp = getHRP()
+        if tp and hrp then
+            pcall(function() firetouchinterest(hrp, tp, 0) end)
+            task.wait(0.05)
+            pcall(function() firetouchinterest(hrp, tp, 1) end)
+            handled = true
+        end
+    end
+    return handled
+end
+
+local function pressShiftOnce()
+    local obj = getShiftObj()
+    if not obj then print("[AutoFish] ❌ ไม่เจอ MD_CookShift"); return false end
+    local prompt = obj:IsA("ProximityPrompt") and obj or obj:FindFirstChildWhichIsA("ProximityPrompt", true)
+    if prompt then
+        pcall(function() prompt.Enabled = true end)
+        pcall(fireproximityprompt, prompt)
+        return true
+    end
+    local cd = obj:IsA("ClickDetector") and obj or obj:FindFirstChildWhichIsA("ClickDetector", true)
+    if cd then pcall(fireclickdetector, cd); return true end
+    local part = obj:IsA("BasePart") and obj or obj.Parent
+    local hrp = getHRP()
+    if hasTouchInterest and part and part:IsA("BasePart") and hrp then
+        pcall(function() firetouchinterest(hrp, part, 0) end)
+        task.wait(0.05)
+        pcall(function() firetouchinterest(hrp, part, 1) end)
+        return true
+    end
+    return false
+end
+
+onAccepted = function()
+    notify("✅ รับงานสำเร็จ", FEEDBACK_ACCEPT, 3)
+    setStatus("✅ " .. FEEDBACK_ACCEPT, Color3.fromRGB(0, 255, 120))
+end
+
+local function stepAccept()
+    if shiftStarted then return true end
+    setStatus("🚶 ไปจุดรับงาน")
+    tweenWalk(P.COOK_ACCEPT, CFG.SPEED_ACCEPT)
+    task.wait(0.3)
+    setStatus("🔵 กดรับงาน...")
+    pressShiftOnce()
+    local t = 0
+    while running and alive() and not shiftStarted and t < 4 do
+        task.wait(0.1); t = t + 0.1
+    end
+    if not shiftStarted then setStatus("⚠️ server ยังไม่ตอบ จะลองใหม่", Color3.fromRGB(255, 200, 80)) end
+    return shiftStarted
+end
+
+local function stepFridge()
+    setStatus("🚶 ไปตู้เย็น")
+    tweenWalk(P.COOK_FRIDGE, CFG.SPEED)
+    task.wait(0.3)
+    setStatus("🧊 หยิบสเต็ก")
+    for _ = 1, 5 do
+        if not running then return end
+        interact(getFridgeObj())
+        task.wait(0.4)
+    end
+    task.wait(0.4)
+end
+
+local function stepGrill()
+    setStatus("🚶 ไปเตาย่าง")
+    tweenWalk(P.COOK_GRILL, CFG.SPEED)
+    task.wait(0.3)
+    local hrp = getHRP()
+    local grill = getGrillObj()
+    setStatus("🔥 วางสเต็กบนเตา")
+    if hrp then
+        for _ = 1, 4 do
+            if not running then return end
+            pcall(function() hrp.CFrame = CFrame.new(P.COOK_GRILL + Vector3.new(0, 0, 1.5)) end)
+            task.wait(0.15)
+            pcall(function() hrp.CFrame = CFrame.new(P.COOK_GRILL + Vector3.new(0, 0, -1.5)) end)
+            task.wait(0.15)
+            if not grill or not grill.Parent then grill = getGrillObj() end
+            interact(grill)
+            task.wait(0.2)
+        end
+    end
+    task.wait(0.5)
+end
+
+local function stepCook()
+    setStatus("🚶 กลับไปรอหน้าตู้เย็น")
+    tweenWalk(P.COOK_FRIDGE, CFG.SPEED)
+    for i = CFG.WAIT_BEFORE_REMOTE, 1, -1 do
+        if not running then return end
+        setStatus(("⏳ รอหน้าตู้เย็น %d วิ ก่อน Finish"):format(i), Color3.fromRGB(255, 200, 80))
+        task.wait(1)
+    end
+    setStatus("🔥 Finish")
+    pcall(function() if CookRemote then CookRemote:FireServer("Finish") end end)
+    task.wait(0.2)
+    for _, a in ipairs({ "finish_grilling_2", "Finish", "finish" }) do
+        pcall(function() if CookRemote then CookRemote:FireServer(a) end end)
+    end
+    task.wait(0.3)
+    pcall(function()
+        if firesignal and CookRemote then firesignal(CookRemote.OnClientEvent, "Finished", "Perfect!", 160, 26) end
+        if firesignal and CashFX then firesignal(CashFX.OnClientEvent, "Pickup", 160) end
+    end)
+    task.wait(CFG.AFTER_FINISH_WAIT)
+end
+
+local function cookOnce()
+    if not shiftStarted then
+        if not stepAccept() then task.wait(1); return end
+    end
+    if not running then return end
+    stepFridge(); if not running then return end
+    stepGrill();  if not running then return end
+    stepCook()
+end
+
+--=====================================================================
+--  ATM / SHOP / SELL
+--=====================================================================
+local function goATM()
+    setStatus("🏦 ไปตู้ ATM")
+    tweenWalk(P.ATM, CFG.SPEED)
+    task.wait(0.4)
+end
+
+local function atmDeposit(amount)
+    amount = math.floor(amount)
+    if amount <= 0 then return end
+    setStatus("🏦 ฝากเงิน $" .. amount, Color3.fromRGB(150, 200, 245))
+    pcall(function() ATMRemote:FireServer("Deposit", amount) end)
+    task.wait(0.9)
+end
+
+local function atmWithdraw(amount)
+    amount = math.floor(amount)
+    if amount <= 0 then return end
+    setStatus("🏦 ถอนเงิน $" .. amount, Color3.fromRGB(150, 200, 245))
+    pcall(function() ATMRemote:FireServer("Withdraw", amount) end)
+    task.wait(0.9)
+end
+
+local function depositTrip()
+    goATM()
+    atmDeposit(getCash())
+end
+
+local function goShop()
+    setStatus("🛒 ไปร้านซื้อของตกปลา")
+    tweenWalk(P.SHOP, CFG.SPEED)
+    task.wait(0.4)
+end
+
+local function stayAtShop()
+    for i = CFG.SHOP_WAIT, 1, -1 do
+        if not (running or manualTest) or not alive() then return end
+        setStatus(("🛒 ยืนรอที่ร้าน %d วิ ก่อนซื้อ..."):format(i), Color3.fromRGB(255, 200, 80))
+        task.wait(1)
+    end
+end
+
+local function equipRod()
+    if heldRod() then return true end
+    local char = player.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local tool = findTool(function(t) return t.Name == CFG.ROD_ID end)
+    if not tool or not char or not hum then return false end
+    setStatus("🎣 ถือเบ็ด")
+    -- 1) หยิบเบ็ดเข้ามือ
+    if tool.Parent ~= char then
+        pcall(function() hum:EquipTool(tool) end)
+        task.wait(0.4)
+    end
+    -- 2) ใส่ช่องเบ็ด
+    pcall(function() RentalRemote:FireServer("EquipFarm", char:FindFirstChild(CFG.ROD_ID) or tool) end)
+    task.wait(0.4)
+    -- 3) ถ้ายังไม่ได้ถือ เลือกช่อง 2 (ไม่ยิงถ้าถืออยู่แล้ว กันสลับเก็บ)
+    if not heldRod() then
+        pcall(function() ItemsEvent:FireServer("SelectSlot", CFG.ROD_SLOT) end)
+        task.wait(0.5)
+    end
+    return heldRod()
+end
+
+local rodFailStreak = 0
+local function ensureRodHeld()
+    for _ = 1, 3 do
+        if heldRod() then rodFailStreak = 0; return true end
+        equipRod()
+        if heldRod() then rodFailStreak = 0; return true end
+        task.wait(0.5)
+    end
+    rodFailStreak = rodFailStreak + 1
+    return false
+end
+
+local function tryBuyRod()
+    for attempt = 1, 4 do
+        if not (running or manualTest) or not alive() then return false end
+        local before = getCash()
+        setStatus(("🛒 ซื้อเบ็ด (ครั้งที่ %d/4)"):format(attempt))
+        pcall(function() RentalRemote:FireServer("BuyFishing", CFG.ROD_ID) end)
+        task.wait(1.5)
+        -- สำเร็จถ้าเจอเบ็ดในตัว หรือเงินสดลดลงเยอะ (ราคาเบ็ด)
+        if hasRod() or getCash() <= before - 1000 then return true end
+        -- ยังไม่ผ่าน: ยืนที่เดิมต่ออีกหน่อย (ห้ามขยับ เดี๋ยวเวลายืนรอรีเซ็ต) แล้วลองใหม่
+        setStatus("⏳ server ให้รอที่ร้านเพิ่ม...", Color3.fromRGB(255, 200, 80))
+        task.wait(3)
+    end
+    return false
+end
+
+local function buyRodAndBait()
+    -- 1) เตรียมเงิน: ถ้าเงินสดยังไม่ถึงเป้า ไป ATM ฝากเงินสด แล้วถอนตามเป้า
+    if getCash() < CFG.TARGET_MONEY then
+        goATM()
+        local cash = getCash()
+        if cash > 0 then atmDeposit(cash) end
+        if getBank() < CFG.TARGET_MONEY then
+            setStatus("⚠️ เงินในธนาคารไม่ถึง " .. CFG.TARGET_MONEY, Color3.fromRGB(255, 180, 100))
+            task.wait(2)
+            return
+        end
+        atmWithdraw(CFG.TARGET_MONEY)
+    end
+
+    -- 2) ซื้อเบ็ด (ลองซ้ำได้ ไม่ยุ่งกับเหยื่อ)
+    goShop()
+    stayAtShop() -- server ต้องการให้ยืนที่ร้านสักพักก่อนซื้อ
+    if not hasRod() then
+        if not tryBuyRod() then
+            setStatus("⚠️ ซื้อเบ็ดไม่สำเร็จ ดู Console (F9) แล้วลองใหม่", Color3.fromRGB(255, 180, 100))
+            task.wait(2)
+            return
+        end
+    end
+    rodOwned = true
+    notify("✅ ได้เบ็ดแล้ว", "ตรวจเหยื่อและเริ่มฟามเลเวล", 3)
+
+    -- 3) ซื้อเหยื่อเฉพาะที่ขาด (ถ้ามีครบ/เกิน ไม่ซื้อ)
+    local have = getBaitCount()
+    local want = CFG.BAIT_COUNT - have
+    if want > 0 then
+        local canBuy = math.min(want, math.floor(getCash() / CFG.BAIT_PRICE))
+        if canBuy > 0 then
+            setStatus(("🛒 ซื้อเหยื่อ %d อัน (มี %d)"):format(canBuy, have))
+            pcall(function() RentalRemote:FireServer("BuyFishing", CFG.BAIT_ID, canBuy) end)
+            task.wait(1.5)
+        end
+    else
+        setStatus(("🪱 มีเหยื่อ %d อัน พอแล้ว ไม่ซื้อเพิ่ม"):format(have))
+    end
+
+    needSell = true
+    -- ยังไม่ถือเบ็ดตรงนี้ (เกมจะเก็บเบ็ดเอง) ไปถือตอนถึงจุดตกปลา
+end
+
+local function sellFish()
+    setStatus("🐟 ไปขายปลา")
+    tweenWalk(P.SELL, CFG.SPEED)
+    task.wait(0.4)
+    for i = CFG.SELL_WAIT, 1, -1 do
+        if not running or not alive() then return false end
+        setStatus(("🐟 ยืนรอที่จุดขาย %d วิ ก่อนขาย..."):format(i), Color3.fromRGB(255, 200, 80))
+        task.wait(1)
+    end
+    setStatus("🐟 ขายปลาทั้งหมด")
+    pcall(function() FishingRemote:FireServer("SellAll") end)
+    task.wait(1.5)
+    return true
+end
+
+local function baitAffordable()
+    local missing = CFG.BAIT_COUNT - getBaitCount()
+    return math.min(missing, math.floor(totalMoney() / CFG.BAIT_PRICE))
+end
+
+local function buyBait(n)
+    -- มีเหยื่อครบ/เกินแล้ว ไม่ต้องซื้อ
+    if getBaitCount() >= CFG.BAIT_COUNT then
+        setStatus("🪱 เหยื่อพอแล้ว ไม่ซื้อเพิ่ม")
+        needSell = true
+        return
+    end
+    goATM()
+    local need = n * CFG.BAIT_PRICE
+    local cash = getCash()
+    if cash > need then
+        atmDeposit(cash - need)          -- เหลือไว้ซื้อเหยื่อ ที่เหลือฝาก
+    elseif cash < need then
+        atmWithdraw(need - cash)         -- เงินสดไม่พอ ถอนเพิ่ม
+    end
+    goShop()
+    stayAtShop()
+    setStatus("🛒 ซื้อเหยื่อ " .. n .. " อัน")
+    pcall(function() RentalRemote:FireServer("BuyFishing", CFG.BAIT_ID, n) end)
+    task.wait(1.5)
+
+    if getBaitCount() <= 0 then
+        baitFailCount = baitFailCount + 1
+        warn("[AutoFish] ซื้อเหยื่อแล้วแต่นับเหยื่อไม่เจอ (" .. baitFailCount .. ")")
+        if baitFailCount >= 2 then
+            running = false
+            notify("⚠️ หยุดเพื่อความปลอดภัย", "นับเหยื่อในตัวไม่เจอ ใช้ Debug > Print Inventory ดูชื่อเหยื่อ แล้วแก้ BAIT_MATCH", 8)
+            setStatus("⛔ นับเหยื่อไม่เจอ หยุดทำงาน", Color3.fromRGB(255, 100, 100))
+        end
+    else
+        baitFailCount = 0
+    end
+    needSell = true
+end
+
+--=====================================================================
+--  FISHING
+--=====================================================================
+local function getServerTime()
+    local ok, t = pcall(function() return workspace:GetServerTimeNow() end)
+    if ok and typeof(t) == "number" then return t end
+    return tick()
+end
+
+local function computeReelTime(data, minDelay)
+    minDelay = minDelay or 0.15
+    local now = getServerTime()
+    local n = math.ceil((now + minDelay - data.start) / data.period - data.center)
+    if n < 0 then n = 0 end
+    return data.start + (data.center + n) * data.period
+end
+
+local function fishRound(zone)
+    local required, reelsSent = nil, 0
+    local lastActivity = tick()
+    local active = true
+    local startT = tick()
+
+    local conn = FishingRemote.OnClientEvent:Connect(function(...)
+        if not running or not active then return end
+        local args = { ... }
+        local ev = args[1]
+        if ev == "Bite" then
+            local data = args[2]
+            if type(data) ~= "table" then return end
+            required = data.required
+            lastActivity = tick()
+            setStatus(string.format("🎣 Bite! รอบ %s/%s", tostring(data.round), tostring(required)), Color3.fromRGB(255, 220, 100))
+            local targetTime = computeReelTime(data, 0.15)
+            task.spawn(function()
+                local waitSec = targetTime - getServerTime()
+                if waitSec > 0 then task.wait(waitSec) end
+                if not (running and active) then return end
+                FishingRemote:FireServer("Reel", { at = getServerTime(), round = data.round })
+                reelsSent = reelsSent + 1
+                setStatus(string.format("🎣 ส่ง Reel (%d/%d)", reelsSent, required or 0), Color3.fromRGB(120, 220, 120))
+            end)
+        elseif ev == "Wait" then
+            lastActivity = tick()
+        end
+    end)
+
+    setStatus("🎣 เหวี่ยงเบ็ด (" .. zone.name .. ")", Color3.fromRGB(255, 220, 100))
+    FishingRemote:FireServer("Cast", zone.cast)
+
+    local success = false
+    local lostAt = nil
+    while running and alive() and active do
+        task.wait(0.25)
+        if not heldRod() then
+            lostAt = lostAt or tick()
+            if tick() - lostAt > 2 then break end
+        else
+            lostAt = nil
+        end
+        if required and reelsSent >= required then
+            task.wait(0.6)
+            success = true
+            break
+        end
+        if tick() - lastActivity > 12 then break end
+    end
+    active = false
+    conn:Disconnect()
+
+    if success then
+        catchCount = catchCount + 1
+        setStatus(string.format("🐟 ได้ปลา! (%d) ใช้เวลา %.1fs", catchCount, tick() - startT), Color3.fromRGB(120, 255, 120))
+    else
+        setStatus("⌛ หมดเวลา ลองเหวี่ยงใหม่", Color3.fromRGB(255, 180, 100))
+    end
+    task.wait(1)
+    return success
+end
+
+--=====================================================================
+--  MAIN LOGIC
+--=====================================================================
+local function step()
+    -- ---------- เฟส A: ยังไม่มีเบ็ด -> ฟามเงินให้ครบ ----------
+    if not rodOwned then
+        if hasRod() then
+            rodOwned = true
+        elseif totalMoney() < CFG.TARGET_MONEY then
+            setStatus(string.format("🍳 ฟามเงิน %d / %d", totalMoney(), CFG.TARGET_MONEY))
+            cookOnce()
+            if running and getCash() >= CFG.DEPOSIT_AT and totalMoney() < CFG.TARGET_MONEY then
+                depositTrip()
+            end
+            return
+        else
+            buyRodAndBait()
+            return
+        end
+    end
+
+    -- ---------- เฟส B: มีเบ็ดแล้ว ----------
+    if getBaitCount() <= 0 then
+        if needSell then
+            if sellFish() then needSell = false else return end
+        end
+        local n = baitAffordable()
+        if n < 1 then
+            setStatus("🍳 เงินไม่พอซื้อเหยื่อ ไปฟามเงิน")
+            cookOnce()
+            return
+        end
+        buyBait(n)
+        return
+    end
+
+    local zone = pickZone(getFishLevel())
+    local hrp = getHRP()
+    if not hrp then task.wait(1); return end
+    if (hrp.Position - zone.stand).Magnitude > 25 then
+        setStatus("🚶 ไป " .. zone.name)
+        tweenWalk(zone.stand, CFG.SPEED)
+        task.wait(0.4)
+    end
+    -- ถือเบ็ดตอนถึงจุดตกปลา และเช็กว่าถืออยู่ก่อนโยนทุกครั้ง
+    if not ensureRodHeld() and rodFailStreak < 3 then
+        setStatus("⚠️ ถือเบ็ดไม่สำเร็จ ลองใหม่", Color3.fromRGB(255, 180, 100))
+        task.wait(2)
+        return
+    end
+    fishRound(zone)
+end
+
+local function mainLoop()
+    while running and alive() do
+        local ok, err = pcall(step)
+        if not ok then
+            warn("[AutoFish] Error:", err)
+            task.wait(1)
+        end
+        task.wait(0.1)
+    end
+end
+
+--=====================================================================
+--  ANTI-SIT (กันนั่ง / กันติดเก้าอี้)
+--=====================================================================
+local antiSitEnabled = true
+local lastSitWarn = 0
+
+local function isSeat(p)
+    return p and (p:IsA("Seat") or p:IsA("VehicleSeat"))
+end
+
+local function sitWarn()
+    if tick() - lastSitWarn < 3 then return end
+    lastSitWarn = tick()
+    notify("🚫 กันนั่ง", "เซิร์ฟเวอร์นี้ไม่อนุญาตให้นั่งเก้าอี้", 2)
+end
+
+local function forceStand(character, humanoid)
+    local seat = humanoid.SeatPart
+    if seat then
+        for _, v in ipairs(seat:GetChildren()) do
+            if v:IsA("Weld") or v:IsA("Motor6D") or v:IsA("WeldConstraint") then
+                if v.Name == "SeatWeld" or v:IsA("Weld") then pcall(function() v:Destroy() end) end
+            end
+        end
+    end
+    for _, v in ipairs(character:GetChildren()) do
+        if v:IsA("Weld") or v:IsA("Motor6D") then
+            if isSeat(v.Part0) or isSeat(v.Part1) then pcall(function() v:Destroy() end) end
+        end
+    end
+    humanoid.Sit = false
+    humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+end
+
+local function setupAntiSit(character)
+    local humanoid = character:WaitForChild("Humanoid", 10)
+    if not humanoid then return end
+
+    character.ChildAdded:Connect(function(child)
+        if not antiSitEnabled or not alive() then return end
+        if child:IsA("Weld") or child:IsA("Motor6D") then
+            task.spawn(function()
+                task.wait()
+                if isSeat(child.Part0) or isSeat(child.Part1) then
+                    pcall(function() child:Destroy() end)
+                    humanoid.Sit = false
+                    sitWarn()
+                end
+            end)
+        end
+    end)
+
+    humanoid.StateChanged:Connect(function(_, newState)
+        if not antiSitEnabled or not alive() then return end
+        if newState == Enum.HumanoidStateType.Seated then
+            forceStand(character, humanoid)
+            sitWarn()
+        end
+    end)
+
+    task.spawn(function()
+        while alive() and character and character.Parent and humanoid and humanoid.Parent do
+            if antiSitEnabled and (humanoid.Sit or humanoid.SeatPart) then
+                forceStand(character, humanoid)
+                sitWarn()
+            end
+            task.wait(0.1)
+        end
+    end)
+end
+
+if player.Character then task.spawn(setupAntiSit, player.Character) end
+
+player.CharacterAdded:Connect(function(newChar)
+    if activeBeam and activeBeam.Parent then activeBeam:Destroy() end
+    if activeTween then pcall(function() activeTween:Cancel() end) end
+    shiftStarted = false
+    lastEquipTry = 0
+    if alive() then task.spawn(setupAntiSit, newChar) end
+end)
+
+--=====================================================================
+--  STATUS BAR
+--=====================================================================
+local statusGui = Instance.new("ScreenGui")
+statusGui.Name = "AutoFishStatus"
+statusGui.ResetOnSpawn = false
+statusGui.IgnoreGuiInset = true
+statusGui.Parent = player:WaitForChild("PlayerGui")
+
+local statusFrame = Instance.new("Frame")
+statusFrame.Size = UDim2.new(0, 460, 0, 50)
+statusFrame.Position = UDim2.new(0.5, -230, 0, 12)
+statusFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+statusFrame.BackgroundTransparency = 0.2
+statusFrame.BorderSizePixel = 0
+statusFrame.Visible = false
+statusFrame.Parent = statusGui
+Instance.new("UICorner", statusFrame).CornerRadius = UDim.new(0, 8)
+
+local statusText = Instance.new("TextLabel")
+statusText.Size = UDim2.new(1, -20, 0, 26)
+statusText.Position = UDim2.new(0, 10, 0, 2)
+statusText.BackgroundTransparency = 1
+statusText.TextColor3 = Color3.fromRGB(200, 200, 200)
+statusText.Font = Enum.Font.GothamBold
+statusText.TextSize = 14
+statusText.TextXAlignment = Enum.TextXAlignment.Left
+statusText.Parent = statusFrame
+
+local infoText = Instance.new("TextLabel")
+infoText.Size = UDim2.new(1, -20, 0, 20)
+infoText.Position = UDim2.new(0, 10, 0, 28)
+infoText.BackgroundTransparency = 1
+infoText.TextColor3 = Color3.fromRGB(140, 180, 220)
+infoText.Font = Enum.Font.Gotham
+infoText.TextSize = 12
+infoText.TextXAlignment = Enum.TextXAlignment.Left
+infoText.Parent = statusFrame
+
+statusSetter = function(text, color)
+    statusFrame.Visible = true
+    statusText.Text = text
+    statusText.TextColor3 = color
+end
+
+task.spawn(function()
+    while alive() do
+        infoText.Text = string.format("💵 $%d   🏦 $%d   🎣 Lv %d   🪱 เหยื่อ %d   🐟 %d",
+            getCash(), getBank(), getFishLevel(), getBaitCount(), catchCount)
+        task.wait(1)
+    end
+end)
+
+--=====================================================================
+--  UI (WindUI)
+--=====================================================================
+Window = WindUI:CreateWindow({
+    Title = "Auto Fish Level",
+    Author = "Assistant",
+    Icon = "rbxassetid://11743494330",
+    Folder = "AutoFishLevel",
+    Size = UDim2.fromOffset(540, 520),
+    Theme = "Dark",
+    Transparent = true,
+})
+env.AF_WINDOW = Window
+
+local MainTab     = Window:Tab({ Title = "Main",     Icon = "fish" })
+local SettingsTab = Window:Tab({ Title = "Settings", Icon = "settings" })
+local DebugTab    = Window:Tab({ Title = "Debug",    Icon = "bug" })
+
+MainTab:Section({ Title = "Auto" })
+MainTab:Toggle({
+    Title = "Auto Farm ทั้งระบบ",
+    Description = "ฟามสเต็ก → ฝาก/ถอน → ซื้อเบ็ด+เหยื่อ → ตกปลาตามเลเวล → เหยื่อหมดไปขาย/ซื้อใหม่",
+    Value = false,
+    Callback = function(state)
+        running = state
+        if state then
+            statusFrame.Visible = true
+            if not loopActive then
+                loopActive = true
+                task.spawn(function() pcall(mainLoop); loopActive = false end)
+            end
+        else
+            if activeTween then pcall(function() activeTween:Cancel() end) end
+            if activeBeam and activeBeam.Parent then activeBeam:Destroy() end
+            setStatus("⏹ หยุดทำงาน", Color3.fromRGB(200, 100, 100))
+        end
+    end,
+})
+
+MainTab:Toggle({
+    Title = "กันนั่ง (Anti-Sit)",
+    Description = "ลบตัวเชื่อมเก้าอี้ทันที ไม่ให้ตัวละครติดเก้าอี้",
+    Value = true,
+    Callback = function(state) antiSitEnabled = state end,
+})
+
+MainTab:Section({ Title = "ลำดับโซนตกปลา" })
+MainTab:Paragraph({ Title = "🎣 โซน 1", Desc = "เลเวล 1-9  → ยืน 106.90, 243.49, -793.63" })
+MainTab:Paragraph({ Title = "🎣 โซน 2", Desc = "เลเวล 10-24 → ยืน 451.18, 216.17, -891.34" })
+MainTab:Paragraph({ Title = "🎣 โซน 3", Desc = "เลเวล 25+   → ยืน -431.80, 233.95, 849.43" })
+
+SettingsTab:Section({ Title = "เงิน / เหยื่อ" })
+SettingsTab:Slider({
+    Title = "จำนวนเหยื่อที่ซื้อต่อรอบ",
+    Description = "ถ้าเงินไม่พอ จะซื้อเท่าที่จ่ายไหว (คำนวณจากราคาเหยื่อ)",
+    Value = { Min = 1, Max = 40, Default = CFG.BAIT_COUNT },
+    Step = 1,
+    Callback = function(v) CFG.BAIT_COUNT = math.floor(v) end,
+})
+SettingsTab:Slider({
+    Title = "ราคาเหยื่อต่ออัน",
+    Value = { Min = 1, Max = 300, Default = CFG.BAIT_PRICE },
+    Step = 1,
+    Callback = function(v) CFG.BAIT_PRICE = math.floor(v) end,
+})
+SettingsTab:Slider({
+    Title = "เงินเป้าหมายซื้อเบ็ด",
+    Value = { Min = 1000, Max = 20000, Default = CFG.TARGET_MONEY },
+    Step = 100,
+    Callback = function(v) CFG.TARGET_MONEY = math.floor(v) end,
+})
+SettingsTab:Slider({
+    Title = "เงินสดเท่าไหร่ถึงไปฝาก (ตอนฟาม)",
+    Value = { Min = 100, Max = 3000, Default = CFG.DEPOSIT_AT },
+    Step = 50,
+    Callback = function(v) CFG.DEPOSIT_AT = math.floor(v) end,
+})
+
+SettingsTab:Slider({
+    Title = "ยืนรอที่ร้านก่อนซื้อ (วินาที)",
+    Description = "ถ้ายังขึ้น Please stay at the shop briefly ให้เพิ่มค่านี้",
+    Value = { Min = 1, Max = 12, Default = CFG.SHOP_WAIT },
+    Step = 1,
+    Callback = function(v) CFG.SHOP_WAIT = math.floor(v) end,
+})
+
+SettingsTab:Slider({
+    Title = "ยืนรอที่จุดขายปลาก่อนขาย (วินาที)",
+    Value = { Min = 0, Max = 12, Default = CFG.SELL_WAIT },
+    Step = 1,
+    Callback = function(v) CFG.SELL_WAIT = math.floor(v) end,
+})
+
+SettingsTab:Section({ Title = "ความเร็ว" })
+SettingsTab:Slider({
+    Title = "ความเร็วเดิน",
+    Value = { Min = 50, Max = 300, Default = CFG.SPEED },
+    Step = 10,
+    Callback = function(v) CFG.SPEED = math.floor(v) end,
+})
+
+SettingsTab:Section({ Title = "ฟามสเต็ก" })
+SettingsTab:Slider({
+    Title = "รอกี่วิก่อน Finish",
+    Value = { Min = 3, Max = 30, Default = CFG.WAIT_BEFORE_REMOTE },
+    Step = 1,
+    Callback = function(v) CFG.WAIT_BEFORE_REMOTE = math.floor(v) end,
+})
+SettingsTab:Slider({
+    Title = "รอหลัง Finish กี่วิ",
+    Value = { Min = 0, Max = 8, Default = CFG.AFTER_FINISH_WAIT },
+    Step = 1,
+    Callback = function(v) CFG.AFTER_FINISH_WAIT = math.floor(v) end,
+})
+
+DebugTab:Section({ Title = "Debug" })
+DebugTab:Button({
+    Title = "📦 Print Inventory (ชื่อของฟาร์ม)",
+    Callback = function()
+        print("========== INVENTORY ==========")
+        for _, container in ipairs({ player:FindFirstChildOfClass("Backpack"), player.Character }) do
+            if container then
+                for _, t in ipairs(container:GetChildren()) do
+                    if t:IsA("Tool") then
+                        print(t.Name, "| FarmItem:", t:GetAttribute("MD_FarmItem"), "| Stack:", t:GetAttribute("MD_StackCount"))
+                    end
+                end
+            end
+        end
+        print("bait count =", getBaitCount(), "| has rod =", hasRod())
+        print("===============================")
+        notify("Inventory", "ดูใน Console (F9)", 3)
+    end,
+})
+DebugTab:Button({
+    Title = "📊 Print Stats",
+    Callback = function()
+        print(("Cash=%d Bank=%d FishLv=%d Bait=%d"):format(getCash(), getBank(), getFishLevel(), getBaitCount()))
+    end,
+})
+DebugTab:Button({ Title = "🐟 ขายปลาทั้งหมด (ทดสอบ)", Callback = function() pcall(function() FishingRemote:FireServer("SellAll") end) end })
+DebugTab:Button({ Title = "🛒 ซื้อเบ็ด (ทดสอบ)", Callback = function() task.spawn(function() manualTest = true; goShop(); stayAtShop(); print("rod bought:", tryBuyRod()); manualTest = false end) end })
+DebugTab:Button({ Title = "🎣 ถือเบ็ด (ทดสอบ)", Callback = function() lastEquipTry = 0; task.spawn(equipRod) end })
+DebugTab:Button({
+    Title = "🔄 Reset สถานะ",
+    Callback = function()
+        shiftStarted = false; rodOwned = false; needSell = true; baitFailCount = 0
+        print("[Reset] cleared")
+    end,
+})
+
+print("[AutoFishLevel] ✅ Loaded")
