@@ -1,1111 +1,2201 @@
---=====================================================================
---  AUTO FISH LEVEL  (WindUI)
---  ลำดับ: ฟามเงินด้วยสเต็ก -> ฝาก ATM -> ถอน 5500 -> ซื้อเบ็ด+เหยื่อ
---         -> ถือเบ็ด -> ตกปลาตามเลเวล -> เหยื่อหมดไปขายปลา/ฝาก/ซื้อเหยื่อใหม่
---=====================================================================
+--[[ FISHING BOT + AUTO DRIVE/WALK  (WindUI)
+  ลำดับการทำงาน (ตามสเปกในไฟล์):
+   1) เลือกโซนตกปลา -> ไปโซน -> ตกจนกระเป๋าเต็ม (ค่าเริ่มต้น 17 ช่อง)
+   2) ไปขายที่ (-253.75, 255.99, 380.44) ด้วย sell_fish ALL
+   3) ขายเสร็จดูเหยื่อ: ยังมี -> กลับไปตกโซนเดิม
+      ไม่มี -> ไป ATM (-226.06, 254.81, 484.23) ถอนเงินตามจำนวนเหยื่อที่จะซื้อ
+            -> ไปจุดซื้อเหยื่อ (-136.21, 254.98, 151.36) -> buy ตามที่เลือกใน UI
+            -> มีคันเบ็ดในกระเป๋า -> กลับไปโซนที่เลือก
+   4) เลือกวิธีเคลื่อนที่ได้: เดินเท้า(A* หลบสิ่งกีดขวาง) / รถ / Tween ตรง / เดินปกติ(Fast Walk 50)
+   5) รถ: เลือกรถในตัว (ชื่อโมเดล = <ชื่อเรา>_<รหัสรถ>) สปอนผ่าน HurricaneAction
+  ส่วนหลบสิ่งกีดขวางใช้ engine v2 เดิมจากไฟล์ของคุณ
+]]
+
+local Players            = game:GetService("Players")
+local TweenService       = game:GetService("TweenService")
+local PathfindingService = game:GetService("PathfindingService")
+local Workspace          = game:GetService("Workspace")
+local RunService         = game:GetService("RunService")
+local player             = Players.LocalPlayer
+
 local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
 
-local Players      = game:GetService("Players")
-local TweenService = game:GetService("TweenService")
-local RS           = game:GetService("ReplicatedStorage")
-local player       = Players.LocalPlayer
+local CAR_ID = "SRT"
+local CAR_NAME = player.Name .. "_" .. CAR_ID
 
---// กันรันซ้ำ
-local env = (getgenv and getgenv()) or _G
-env.AF_RUN_ID = (env.AF_RUN_ID or 0) + 1
-local RUN_ID = env.AF_RUN_ID
-local function alive() return env.AF_RUN_ID == RUN_ID end
-if env.AF_WINDOW then pcall(function() env.AF_WINDOW:Destroy() end) end
-for _, n in ipairs({ "AutoFishStatus" }) do
-    local o = player:WaitForChild("PlayerGui"):FindFirstChild(n)
-    if o then o:Destroy() end
+local genv = (typeof(getgenv) == "function" and getgenv()) or _G
+if genv.__AutoDriveUI and genv.__AutoDriveUI.Destroy then
+	pcall(genv.__AutoDriveUI.Destroy)
 end
 
---=====================================================================
---  CONFIG
---=====================================================================
-local V = Vector3.new
+------------------------------------------------------------
+-- จุดหมาย
+------------------------------------------------------------
+local POINTS = {
+	{ name = "Lil' Pond (Lv.1)",         kind = "zone", pos = Vector3.new(202.69, 249.45, -836.16) },
+	{ name = "Lake O' Loot (Lv.10)",     kind = "zone", pos = Vector3.new(753.17, 249.49, -934.27) },
+	{ name = "Big Catch Pier (Lv.40)",   kind = "zone", pos = Vector3.new(-305.51, 245.28, 1114.98) },
+	{ name = "Go Fish Docks (Lv.70)",    kind = "zone", pos = Vector3.new(162.91, 244.40, 821.97) },
+	{ name = "Deep Sea Island (Lv.75)",  kind = "zone", pos = Vector3.new(1694.92, 242.25, 1000.91) },
+	{ name = "Whale Waters (Lv.75)",     kind = "zone", pos = Vector3.new(2300.59, 242.21, 1304.77) },
+	{ name = "Leviathan's Abyss (Lv.85)",kind = "zone", pos = Vector3.new(2740.16, 255.45, -297.77) },
+	{ name = "จุดขายปลา",                kind = "service", pos = Vector3.new(-253.75, 255.99, 380.44) },
+	{ name = "จุดซื้อเหยื่อ",             kind = "service", pos = Vector3.new(-136.21, 254.98, 151.36) },
+	{ name = "จุด ATM",                  kind = "service", pos = Vector3.new(-226.06, 254.81, 484.23) },
+}
+local pointByName, pointNames = {}, {}
+for _, p in ipairs(POINTS) do
+	pointByName[p.name] = p
+	pointNames[#pointNames + 1] = p.name
+end
 
-local CFG = {
-    TARGET_MONEY = 5500,   -- เงินที่ต้องมีก่อนซื้อเบ็ด (ถอนครั้งเดียว)
-    DEPOSIT_AT   = 600,    -- เงินสดถึงเท่านี้ให้ไปฝาก (ตอนฟามเงิน)
-    BAIT_PRICE   = 45,     -- ราคาเหยื่อต่ออัน
-    BAIT_COUNT   = 11,     -- จำนวนเหยื่อที่ซื้อแต่ละครั้ง (ปรับได้ใน UI)
-    SPEED        = 150,    -- ความเร็วเดินทั่วไป
-    SPEED_ACCEPT = 50,     -- ความเร็วตอนไปรับงานคุก
-    ROD_ID       = "FishingRodUltimate",
-    BAIT_ID      = "PrawntecUltimate",
-    BAIT_MATCH   = "prawn", -- ชื่อ Tool เหยื่อ (ตัวพิมพ์เล็ก) ไว้นับเหยื่อในตัว
-    ROD_SLOT     = 2,
-    SELL_WAIT    = 4,      -- ยืนรอที่จุดขายปลากี่วิก่อนขาย
-    SHOP_WAIT    = 4,      -- ยืนรอที่ร้านกี่วิก่อนซื้อ (server บังคับให้อยู่ที่ร้านสักพัก)
-    WAIT_BEFORE_REMOTE = 8,
-    AFTER_FINISH_WAIT  = 3,
+local CONFIG = {
+	Speed = 60,          -- ความเร็วรถ
+	WalkSpeed = 25,      -- ความเร็วตอนเดิน (จุดบริการ)
+	TurnRate = math.rad(420),
+	ClimbSlope = 1.0,
+	DescendSlope = 0.7,
+	Margin = 1.2,
+	DwellTime = 1,
+	HoverTrim = 0,
+	StepTime = 0.12,     -- เวลาต่อก้าวสูงสุด
+	MaxStepLen = 3.5,    -- ระยะต่อก้าวสูงสุด (สั้น = ไม่ตัดมุมตอนวิ่งเร็ว)
+	MaxStep = 2.2,
+	MaxDropCell = 3.5,
+	NavCell = 1.5,
+	NavMaxNodes = 3500,
+	Clearance = 0.8,     -- ระยะเผื่อจากสิ่งกีดขวาง
+	ThroughDoors = true, -- ทะลุประตูบ้าน (เฉพาะตอนเดิน)
+	StuckTime = 2.5,
+	Horizon = 300,       -- วางแผนทีละช่วง (studs) ให้แมพ stream ทัน
+	LookAhead = 1.0,     -- มองข้างหน้า (วินาที x ความเร็ว)
+	MinLook = 16,        -- มองข้างหน้าอย่างน้อย (studs)
+	GuardStep = 3,       -- ระยะห่างจุดตรวจตอนมองข้างหน้า
+	ThinSize = 2,        -- ชิ้นที่บางกว่านี้ (เสา/ป้าย/กำแพงบาง) ถือว่าชนทันที
 }
 
-local P = {
-    COOK_ACCEPT = V(-238.11, 256.15, 340.17),
-    COOK_FRIDGE = V(-277.66, 256.15, 337.00),
-    COOK_GRILL  = V(-266.41, 256.15, 337.14),
-    ATM         = V(-224.98, 254.90, 485.51),
-    SHOP        = V(-136.71, 255.08, 153.30),
-    SELL        = V(-253.15, 256.08, 381.65),
+-- สถานะ
+local selectedName = pointNames[1]
+local showLine = true
+local walkServices = true
+local runId, busy = 0, false
+local isFoot = false
+
+------------------------------------------------------------
+-- Notify
+------------------------------------------------------------
+local function notify(msg)
+	print("[AutoDrive] " .. msg)
+	pcall(function()
+		WindUI:Notify({ Title = "Auto Drive", Content = msg, Duration = 3 })
+	end)
+end
+
+------------------------------------------------------------
+-- Helpers
+------------------------------------------------------------
+local V = { L = 6, W = 3, H = 5, hover = 3 }
+local yawOffset = 0
+
+local rayParams = RaycastParams.new()
+rayParams.FilterType = Enum.RaycastFilterType.Exclude
+rayParams.IgnoreWater = true
+rayParams.RespectCanCollide = true
+
+local Nav = {
+	R = 2.3, R0 = 2.3, Rmin = 1.5,
+	overlap = OverlapParams.new(),
+	inc = RaycastParams.new(),
+	virtual = {},   -- สิ่งกีดขวางเสมือน (จุดที่เคยติดแต่ตรวจไม่เจอ)
+}
+Nav.overlap.FilterType = Enum.RaycastFilterType.Exclude
+Nav.overlap.RespectCanCollide = true
+Nav.overlap.MaxParts = 64
+Nav.inc.FilterType = Enum.RaycastFilterType.Include
+Nav.inc.RespectCanCollide = true
+Nav.inc.IgnoreWater = true
+
+local function hoverNow() return math.max(V.hover + CONFIG.HoverTrim, 0.2) end
+local function scanUp() return math.max(V.H, 6) end
+local function flatUnit(v)
+	local f = Vector3.new(v.X, 0, v.Z)
+	if f.Magnitude < 1e-4 then return nil end
+	return f.Unit
+end
+local function flatDist(a, b) return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude end
+local function rotY(v, ang) return CFrame.Angles(0, ang, 0) * v end
+local function signedAngle(a, b) return math.atan2(a:Cross(b).Y, a:Dot(b)) end
+local function turnToward(cur, want, maxAng)
+	local ang = math.clamp(signedAngle(cur, want), -maxAng, maxAng)
+	return rotY(cur, ang).Unit
+end
+
+local function getSeat()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	return hum and hum.SeatPart
+end
+local function isAlive()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	return hum ~= nil and hum.Health > 0
+end
+local function isSeatedIn(vehicle)
+	local seat = getSeat()
+	return seat ~= nil and (seat == vehicle or seat:IsDescendantOf(vehicle))
+end
+local function getMyVehicle()
+	local vf = Workspace:FindFirstChild("Vehicles")
+	if not vf then return nil end
+	local v = vf:FindFirstChild(CAR_NAME)
+	if v then return v end
+	-- รถของเรา = "<ชื่อเรา>_<รหัสรถ>" (กันกรณีชื่อไม่ตรงเป๊ะ)
+	local pre, suf = player.Name .. "_", "_" .. CAR_ID
+	for _, c in ipairs(vf:GetChildren()) do
+		if c.Name:sub(1, #pre) == pre and c.Name:sub(-#suf) == suf then return c end
+	end
+	return nil
+end
+
+local function collectRoots(model)
+	local seen, list = {}, {}
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("BasePart") then
+			local r = d.AssemblyRootPart
+			if r and not seen[r] then seen[r] = true list[#list + 1] = r end
+		end
+	end
+	return list
+end
+local function zeroVelocity(roots)
+	for _, r in ipairs(roots) do
+		r.AssemblyLinearVelocity = Vector3.zero
+		r.AssemblyAngularVelocity = Vector3.zero
+	end
+end
+
+------------------------------------------------------------
+-- นั่งรถ / ลงรถ
+------------------------------------------------------------
+local function getIntoVehicle()
+	local car = getMyVehicle()
+	if not car then
+		warn("ไม่พบรถ " .. CAR_NAME .. " ใน workspace.Vehicles")
+		return nil
+	end
+	local seat = car:FindFirstChild("DriverSeat", true)
+		or car:FindFirstChildWhichIsA("Seat", true)
+		or car:FindFirstChildWhichIsA("VehicleSeat", true)
+	if not seat then
+		warn("ไม่พบเบาะนั่งในรถ " .. CAR_NAME)
+		return nil
+	end
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if not humanoid or humanoid.Health <= 0 then return nil end
+
+	local rootPart = character:FindFirstChild("HumanoidRootPart")
+	if rootPart and seat:IsA("BasePart") then
+		rootPart.CFrame = seat.CFrame * CFrame.new(0, 2, 0)
+	end
+	seat:Sit(humanoid)
+
+	local t0 = os.clock()
+	while os.clock() - t0 < 3 do
+		if humanoid.SeatPart then return car end
+		task.wait(0.1)
+	end
+	return humanoid.SeatPart and car or nil
+end
+
+local function ensureInCar()
+	local v = getMyVehicle()
+	if v and isSeatedIn(v) then return v end
+	local car = getIntoVehicle()
+	if car and isSeatedIn(car) then return car end
+	return nil
+end
+
+local function exitSeat()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then return false end
+	if not hum.SeatPart then return true end
+	print("[AutoDrive] ลงจากรถ...")
+	for _ = 1, 3 do
+		pcall(function()
+			hum.Sit = false
+			hum:ChangeState(Enum.HumanoidStateType.Jumping)
+		end)
+		for _ = 1, 15 do
+			if not hum.SeatPart then return true end
+			task.wait(0.08)
+		end
+	end
+	return hum.SeatPart == nil
+end
+
+------------------------------------------------------------
+-- ขนาดรถ / ประตู / เตรียมข้อมูลการวิ่ง
+------------------------------------------------------------
+local function localExtents(vehicle)
+	local inv = vehicle:GetPivot():Inverse()
+	local mn = Vector3.new(math.huge, math.huge, math.huge)
+	local mx = Vector3.new(-math.huge, -math.huge, -math.huge)
+	for _, part in ipairs(vehicle:GetDescendants()) do
+		if part:IsA("BasePart") and not (part.Transparency >= 1 and not part.CanCollide) then
+			local cf = inv * part.CFrame
+			local hs = part.Size * 0.5
+			local x, y, z, r00, r01, r02, r10, r11, r12, r20, r21, r22 = cf:GetComponents()
+			local ex = math.abs(r00) * hs.X + math.abs(r01) * hs.Y + math.abs(r02) * hs.Z
+			local ey = math.abs(r10) * hs.X + math.abs(r11) * hs.Y + math.abs(r12) * hs.Z
+			local ez = math.abs(r20) * hs.X + math.abs(r21) * hs.Y + math.abs(r22) * hs.Z
+			mn = Vector3.new(math.min(mn.X, x - ex), math.min(mn.Y, y - ey), math.min(mn.Z, z - ez))
+			mx = Vector3.new(math.max(mx.X, x + ex), math.max(mx.Y, y + ey), math.max(mx.Z, z + ez))
+		end
+	end
+	if mn.X == math.huge then return Vector3.new(4, 4, 6), nil end
+	return mx - mn, mn
+end
+
+local function autoYaw(vehicle, ext)
+	local seat = getSeat()
+	if seat and (seat == vehicle or seat:IsDescendantOf(vehicle)) then
+		local f = vehicle:GetPivot():VectorToObjectSpace(seat.CFrame.LookVector)
+		if Vector3.new(f.X, 0, f.Z).Magnitude > 0.4 then
+			local th = math.atan2(f.X, -f.Z)
+			return (math.floor(math.deg(th) / 90 + 0.5) * 90) % 360
+		end
+	end
+	return (ext.X > ext.Z) and 90 or 0
+end
+
+-- ประตูที่ "เดินทะลุได้" (เฉพาะประตูบ้านจริง ที่มี DoorSystem / InteriorDoor)
+-- ประตูโรงรถ / CemeteryGate / ElevatorShaftGate / ตู้เซฟ ไม่ถือว่าทะลุได้
+local doorSet, doorScanT = {}, -1000
+local activeDoors = nil   -- ตั้งค่าเฉพาะตอนเดิน
+local DOOR_MODELS = { DoorSystem = true, InteriorDoor = true }
+local function scanDoors()
+	if os.clock() - doorScanT < 20 then return end
+	doorScanT = os.clock()
+	local map = Workspace:FindFirstChild("Map")
+	local root = (map and map:FindFirstChild("Tiles")) or Workspace
+	local set = {}
+	for i, d in ipairs(root:GetDescendants()) do
+		if d:IsA("Model") then
+			if DOOR_MODELS[d.Name] then
+				for _, c in ipairs(d:GetDescendants()) do
+					if c:IsA("BasePart") and math.max(c.Size.X, c.Size.Y, c.Size.Z) < 14 then
+						set[c] = true
+					end
+				end
+			end
+		elseif d:IsA("BasePart") and d.Name == "DoorCollisionPart" then
+			set[d] = true
+		end
+		if i % 20000 == 0 then task.wait() end
+	end
+	doorSet = set
+end
+
+local function buildIgnore(extraModel)
+	local ignore = {}
+	if extraModel then table.insert(ignore, extraModel) end
+	for _, pl in ipairs(Players:GetPlayers()) do
+		if pl.Character then table.insert(ignore, pl.Character) end
+	end
+	local vf = Workspace:FindFirstChild("AutoDrive_PathLine")
+	if vf then table.insert(ignore, vf) end
+	return ignore
+end
+
+local ignoreProvider = nil
+
+local function applyIgnore(ignore)
+	Nav.overlap.FilterDescendantsInstances = ignore
+	if isFoot and CONFIG.ThroughDoors then
+		scanDoors()
+		activeDoors = doorSet
+		-- ray ลงพื้นต้องไม่เจอหัวประตู (ไม่งั้นตัวละครปีนขึ้นไปบนบานประตู)
+		local ex = table.clone(ignore)
+		for d in pairs(doorSet) do ex[#ex + 1] = d end
+		rayParams.FilterDescendantsInstances = ex
+	else
+		activeDoors = nil
+		rayParams.FilterDescendantsInstances = ignore
+	end
+end
+
+local function refreshIgnore()
+	if ignoreProvider then applyIgnore(ignoreProvider()) end
+end
+
+local function prepareVehicle(vehicle)
+	isFoot = false
+	local pivot = vehicle:GetPivot()
+	local ext, mnv = localExtents(vehicle)
+	V.L = math.max(ext.X, ext.Z)
+	V.W = math.clamp(math.min(ext.X, ext.Z) + 0.5, 2, 10)
+	V.H = math.clamp(ext.Y, 3, 14)
+
+	ignoreProvider = function() return buildIgnore(vehicle) end
+	refreshIgnore()
+	Nav.R0 = math.clamp(math.max(V.W * 0.5, V.L * 0.25) + CONFIG.Clearance, 1.5, 6)
+	Nav.Rmin = math.clamp(V.W * 0.5 + 0.2, 1.2, Nav.R0)
+	Nav.R = Nav.R0
+
+	local g0 = Workspace:Raycast(pivot.Position + Vector3.new(0, 3, 0), Vector3.new(0, -300, 0), rayParams)
+	local rayH = g0 and (pivot.Position.Y - g0.Position.Y) or nil
+	local geoH = (mnv and mnv.Y < -0.2) and -mnv.Y or nil
+	local h0 = (rayH and geoH) and math.min(rayH, geoH) or rayH or geoH or 3
+	V.hover = math.clamp(h0, 0.5, 14)
+
+	yawOffset = autoYaw(vehicle, ext)
+end
+
+local function prepareFoot()
+	local char = player.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return false end
+	isFoot = true
+	V.L, V.W, V.H = 2, 2.5, 5.5
+	ignoreProvider = function()
+		local ign = buildIgnore(char)
+		local v = getMyVehicle()
+		if v then table.insert(ign, v) end -- รถที่เพิ่งลง ไม่นับเป็นสิ่งกีดขวาง
+		-- กำแพงล่องหนที่มีไว้กันรถโดยเฉพาะ (Map.VehicleBlockers) คนเดินผ่านได้
+		local map = Workspace:FindFirstChild("Map")
+		local vb = map and map:FindFirstChild("VehicleBlockers")
+		if vb then table.insert(ign, vb) end
+		return ign
+	end
+	refreshIgnore()
+	Nav.R0 = math.clamp(0.8 + CONFIG.Clearance, 1.3, 4)
+	Nav.Rmin = 1.25
+	Nav.R = Nav.R0
+	local g0 = Workspace:Raycast(hrp.Position, Vector3.new(0, -30, 0), rayParams)
+	V.hover = g0 and math.clamp(hrp.Position.Y - g0.Position.Y, 1.5, 6) or 3
+	yawOffset = 0
+	return true
+end
+
+------------------------------------------------------------
+-- Nav (A* หลบสิ่งกีดขวาง)
+------------------------------------------------------------
+local function floorAt(x, z, refY)
+	local up = CONFIG.MaxStep + 1.2
+	local r = Workspace:Raycast(Vector3.new(x, refY + up, z), Vector3.new(0, -(up + CONFIG.MaxDropCell), 0), rayParams)
+	if r and r.Normal.Y >= 0.55 then return r.Position.Y end
+	return nil
+end
+
+-- สิ่งกีดขวางเสมือน (จุดที่เคยติดจริง)
+local function virtualBlocked(x, z)
+	local vb = Nav.virtual
+	if #vb == 0 then return false end
+	local now = os.clock()
+	local rr = Nav.R * 0.5
+	for i = #vb, 1, -1 do
+		local b = vb[i]
+		if now > b.exp then
+			table.remove(vb, i)
+		else
+			local dx, dz = x - b.x, z - b.z
+			local lim = b.r + rr
+			if dx * dx + dz * dz < lim * lim then return true end
+		end
+	end
+	return false
+end
+
+-- แผ่นบางที่แกนบางชี้ขึ้น-ลง = พื้น/หลังคา (ปล่อยให้ raycast ตัดสิน)
+local function isFlatSlab(p)
+	local sz, cf = p.Size, p.CFrame
+	local mn = math.min(sz.X, sz.Y, sz.Z)
+	if sz.Y <= mn + 1e-3 then return math.abs(cf.UpVector.Y) > 0.7 end
+	if sz.X <= mn + 1e-3 then return math.abs(cf.RightVector.Y) > 0.7 end
+	return math.abs(cf.LookVector.Y) > 0.7
+end
+
+local function volumeFree(x, z, floorY)
+	if virtualBlocked(x, z) then return false end
+	local R = Nav.R
+	local yLow = floorY + CONFIG.MaxStep
+	local yHigh = floorY + math.max(V.H, CONFIG.MaxStep + 1.5)
+	local hBox = yHigh - yLow
+	local ymid = (yLow + yHigh) * 0.5
+	local cf = CFrame.new(x, ymid, z)
+	local parts = Workspace:GetPartBoundsInBox(cf, Vector3.new(R * 2, hBox, R * 2), Nav.overlap)
+	if #parts == 0 then return true end
+
+	local doors = activeDoors
+	local big
+	for _, p in ipairs(parts) do
+		if not (doors and doors[p]) then
+			local sz = p.Size
+			if math.max(sz.X, sz.Y, sz.Z) < 6 then return false end
+			-- บล็อกทึบ (Hitbox/Blocker/กำแพง) ที่ทับกล่องอยู่ = ชนแน่นอน
+			if p.ClassName == "Part" and p.Shape == Enum.PartType.Block then return false end
+			-- เสา/ป้าย/กำแพงบางที่ไม่ใช่พื้น = ชน
+			if math.min(sz.X, sz.Y, sz.Z) < CONFIG.ThinSize and not isFlatSlab(p) then return false end
+			if not big then big = {} end
+			big[#big + 1] = p
+		end
+	end
+	if not big then return true end
+
+	-- ชิ้นใหญ่รูปทรงซับซ้อน (Mesh/Union) ใช้ raycast ตรวจแบบละเอียด
+	Nav.inc.FilterDescendantsInstances = big
+	local function hit(ox, oy, oz, dx, dy, dz)
+		return Workspace:Raycast(Vector3.new(ox, oy, oz), Vector3.new(dx, dy, dz), Nav.inc) ~= nil
+	end
+	for _, y in ipairs({ yLow + 0.3, yHigh - 0.3 }) do
+		for i = 0, 7 do
+			local a = i * (math.pi / 4)
+			local dx, dz = math.cos(a), math.sin(a)
+			if hit(x, y, z, dx * R, 0, dz * R) then return false end
+			if hit(x + dx * R, y, z + dz * R, -dx * R, 0, -dz * R) then return false end
+		end
+	end
+	local R2 = R * 2
+	for _, y in ipairs({ yLow + 0.3, ymid, yHigh - 0.3 }) do
+		if hit(x - R, y, z - R, R2, 0, 0) or hit(x - R, y, z + R, R2, 0, 0)
+			or hit(x - R, y, z - R, 0, 0, R2) or hit(x + R, y, z - R, 0, 0, R2) then
+			return false
+		end
+	end
+	local g = R * 0.5
+	for i = -2, 2 do
+		for j = -2, 2 do
+			if hit(x + i * g, yHigh, z + j * g, 0, -hBox, 0) then return false end
+		end
+	end
+	return true
+end
+
+local function segmentFree(p, q)
+	local dx, dz = q.X - p.X, q.Z - p.Z
+	local len = math.sqrt(dx * dx + dz * dz)
+	if len < 1e-3 then return true end
+	local ux, uz = dx / len, dz / len
+	local step = CONFIG.NavCell * 0.75
+	local t, y = step, p.Y
+	while t < len do
+		local x, z = p.X + ux * t, p.Z + uz * t
+		local f = floorAt(x, z, y)
+		if not f then return false end
+		if f - y > CONFIG.MaxStep + 0.3 or y - f > CONFIG.MaxDropCell then return false end
+		if not volumeFree(x, z, f) then return false end
+		y = f
+		t += step
+	end
+	return true
+end
+
+local function shortcut(points)
+	if #points <= 2 then return points end
+	local out = { points[1] }
+	local i = 1
+	while i < #points do
+		local j = math.min(#points, i + 30)
+		while j > i + 1 and not segmentFree(points[i], points[j]) do j -= 1 end
+		out[#out + 1] = points[j]
+		i = j
+	end
+	return out
+end
+
+local function heapPush(h, k, f)
+	local n = h.n + 1
+	h.n = n
+	h.k[n], h.f[n] = k, f
+	while n > 1 do
+		local p = math.floor(n / 2)
+		if h.f[p] <= h.f[n] then break end
+		h.k[p], h.k[n] = h.k[n], h.k[p]
+		h.f[p], h.f[n] = h.f[n], h.f[p]
+		n = p
+	end
+end
+local function heapPop(h)
+	local k = h.k[1]
+	local n = h.n
+	h.k[1], h.f[1] = h.k[n], h.f[n]
+	h.k[n], h.f[n] = nil, nil
+	n = n - 1
+	h.n = n
+	local i = 1
+	while true do
+		local l, r, s = i * 2, i * 2 + 1, i
+		if l <= n and h.f[l] < h.f[s] then s = l end
+		if r <= n and h.f[r] < h.f[s] then s = r end
+		if s == i then break end
+		h.k[s], h.k[i] = h.k[i], h.k[s]
+		h.f[s], h.f[i] = h.f[i], h.f[s]
+		i = s
+	end
+	return k
+end
+
+local DIRS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }
+
+local function aStar(a, b, pad, cell, maxNodes, abort)
+	local minX = math.min(a.X, b.X) - pad
+	local minZ = math.min(a.Z, b.Z) - pad
+	local maxX = math.max(a.X, b.X) + pad
+	local maxZ = math.max(a.Z, b.Z) + pad
+	local nx = math.floor((maxX - minX) / cell) + 1
+	local nz = math.floor((maxZ - minZ) / cell) + 1
+	if nx * nz > 60000 then return nil end
+	local function toCell(x, z)
+		return math.floor((x - minX) / cell + 0.5), math.floor((z - minZ) / cell + 0.5)
+	end
+	local six, siz = toCell(a.X, a.Z)
+	local gix, giz = toCell(b.X, b.Z)
+	local gY, gCost, parent, closed = {}, {}, {}, {}
+	local heap = { k = {}, f = {}, n = 0 }
+	local function h(ix, iz)
+		local dx, dz = math.abs(ix - gix), math.abs(iz - giz)
+		return (math.max(dx, dz) + 0.4142 * math.min(dx, dz)) * cell
+	end
+	local startKey = six * nz + siz
+	gY[startKey] = a.Y
+	gCost[startKey] = 0
+	heapPush(heap, startKey, h(six, siz) * 1.1)
+	local function evalCell(jx, jz, refY)
+		local key = jx * nz + jz
+		local v = gY[key]
+		if v == nil then
+			local x, z = minX + jx * cell, minZ + jz * cell
+			local f = floorAt(x, z, refY)
+			if f and volumeFree(x, z, f) then v = f else v = false end
+			gY[key] = v
+		end
+		return v
+	end
+	local best, bestD = startKey, flatDist(a, b)
+	local goalR = cell * 1.6
+	local coarseCell = cell > Nav.R * 1.3   -- เซลล์ใหญ่กว่ากล่องตรวจ = ต้องเช็คจุดกึ่งกลางด้วย กันกำแพงบางหลุด
+	local expansions = 0
+	local function build(k)
+		local list = {}
+		while k do
+			local ix = math.floor(k / nz)
+			local iz = k - ix * nz
+			list[#list + 1] = Vector3.new(minX + ix * cell, gY[k], minZ + iz * cell)
+			k = parent[k]
+		end
+		local out = {}
+		for i = #list, 1, -1 do out[#out + 1] = list[i] end
+		out[1] = a
+		return out
+	end
+	while heap.n > 0 do
+		local k = heapPop(heap)
+		if not closed[k] then
+			closed[k] = true
+			expansions += 1
+			local ix = math.floor(k / nz)
+			local iz = k - ix * nz
+			local x, z = minX + ix * cell, minZ + iz * cell
+			local dg = math.sqrt((x - b.X) ^ 2 + (z - b.Z) ^ 2)
+			if dg <= goalR then
+				local path = build(k)
+				path[#path + 1] = b
+				return path, false
+			end
+			if dg < bestD then best, bestD = k, dg end
+			if expansions > maxNodes then break end
+			if expansions % 80 == 0 then
+				task.wait()
+				if abort and abort() then return nil end
+			end
+			local refY = gY[k]
+			for _, d in ipairs(DIRS) do
+				local jx, jz = ix + d[1], iz + d[2]
+				if jx >= 0 and jx < nx and jz >= 0 and jz < nz then
+					local nk = jx * nz + jz
+					if not closed[nk] then
+						local fy = evalCell(jx, jz, refY)
+						if fy then
+							local dy = fy - refY
+							if dy <= CONFIG.MaxStep + 0.3 and -dy <= CONFIG.MaxDropCell then
+								local ok = true
+								local diag = d[1] ~= 0 and d[2] ~= 0
+								if diag then
+									ok = (evalCell(ix + d[1], iz, refY) and evalCell(ix, iz + d[2], refY)) and true or false
+								end
+								if ok and coarseCell then
+									local mx = minX + (ix + jx) * 0.5 * cell
+									local mz = minZ + (iz + jz) * 0.5 * cell
+									local mf = floorAt(mx, mz, refY)
+									ok = mf ~= nil and math.abs(mf - refY) <= CONFIG.MaxStep + 0.3 and volumeFree(mx, mz, mf)
+								end
+								if ok then
+									local ng = gCost[k] + cell * (diag and 1.4142 or 1)
+									if not gCost[nk] or ng < gCost[nk] then
+										gCost[nk] = ng
+										parent[nk] = k
+										heapPush(heap, nk, ng + h(jx, jz) * 1.1)
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	if best ~= startKey then return build(best), true end
+	return nil
+end
+
+local function planDetour(a, b, allowPartial, abort, wide)
+	local cell = CONFIG.NavCell
+	local dist = flatDist(a, b)
+	local tries
+	if wide then
+		-- ค้นหากว้างขึ้น เมื่อค้นแคบ ๆ แล้วไม่เจอทาง (เช่น กำแพงยาว/อาคารใหญ่)
+		tries = {
+			{ pad = 100, cell = math.max(cell, 3), nodes = CONFIG.NavMaxNodes * 3 },
+			{ pad = 180, cell = math.max(cell, 5), nodes = CONFIG.NavMaxNodes * 4 },
+		}
+	elseif dist > 150 then
+		tries = {
+			{ pad = 40, cell = math.max(cell, 3.5), nodes = CONFIG.NavMaxNodes * 2 },
+			{ pad = 90, cell = math.max(cell, 5), nodes = CONFIG.NavMaxNodes * 2 },
+		}
+	else
+		tries = {
+			{ pad = math.max(18, dist * 0.3), cell = cell, nodes = CONFIG.NavMaxNodes },
+			{ pad = math.max(40, dist * 0.7), cell = cell * 1.5, nodes = CONFIG.NavMaxNodes * 1.5 },
+		}
+	end
+	local bestPartial, bestPartialD
+	for _, t in ipairs(tries) do
+		local path, partial = aStar(a, b, t.pad, t.cell, t.nodes, abort)
+		if abort and abort() then return nil end
+		if path and not partial then return shortcut(path), false end
+		if path and partial then
+			local d = flatDist(path[#path], b)
+			if not bestPartialD or d < bestPartialD then bestPartial, bestPartialD = path, d end
+		end
+	end
+	if allowPartial and bestPartial then return shortcut(bestPartial), true end
+	return nil
+end
+
+local function refineRoute(coarse, abort)
+	local cell = CONFIG.NavCell
+	local info = { partial = false, unresolved = 0, repaired = 0 }
+	local samples = {}
+	for i = 1, #coarse - 1 do
+		local a, b = coarse[i], coarse[i + 1]
+		local dx, dz = b.X - a.X, b.Z - a.Z
+		local len = math.sqrt(dx * dx + dz * dz)
+		if len > 0.01 then
+			local n = math.floor(len / cell)
+			for k = 1, n do
+				local t = (k * cell) / len
+				if t < 0.999 then samples[#samples + 1] = { X = a.X + dx * t, Z = a.Z + dz * t } end
+			end
+			samples[#samples + 1] = { X = b.X, Z = b.Z }
+		end
+	end
+	local N = #samples
+	if N == 0 then return { coarse[1], coarse[#coarse] }, info end
+	local pts = { coarse[1] }
+	local lastY = coarse[1].Y
+	local finalPt = coarse[#coarse]
+	local i, processed = 1, 0
+	local function sampleFloor(s)
+		local f = floorAt(s.X, s.Z, lastY)
+		if f and f - lastY <= CONFIG.MaxStep + 0.3 and lastY - f <= CONFIG.MaxDropCell and volumeFree(s.X, s.Z, f) then
+			return f
+		end
+		return nil
+	end
+	while i <= N do
+		local s = samples[i]
+		local f = sampleFloor(s)
+		if f then
+			pts[#pts + 1] = Vector3.new(s.X, f, s.Z)
+			lastY = f
+			i += 1
+		else
+			local found, foundY
+			for j = i + 1, math.min(N, i + 30) do
+				local fj = sampleFloor(samples[j])
+				if fj then found, foundY = j, fj break end
+			end
+			local target = found and Vector3.new(samples[found].X, foundY, samples[found].Z)
+				or Vector3.new(finalPt.X, finalPt.Y, finalPt.Z)
+			local from = pts[#pts]
+			local seg, partial = planDetour(from, target, found == nil, abort)
+			if abort and abort() then return nil end
+			if not seg then
+				-- ค้นแคบไม่เจอ -> ลองค้นกว้างขึ้นก่อนยอมแพ้
+				seg, partial = planDetour(from, target, true, abort, true)
+				if abort and abort() then return nil end
+			end
+			if seg and #seg >= 2 then
+				for k = 2, #seg do pts[#pts + 1] = seg[k] end
+				lastY = seg[#seg].Y
+				info.repaired += 1
+				if partial then info.partial = true return pts, info end
+			else
+				info.unresolved += 1
+				pts[#pts + 1] = target
+				lastY = target.Y
+			end
+			i = (found or N) + 1
+		end
+		processed += 1
+		if processed % 60 == 0 then
+			task.wait()
+			if abort and abort() then return nil end
+		end
+	end
+	if flatDist(pts[#pts], finalPt) > 0.3 then pts[#pts + 1] = finalPt end
+	return pts, info
+end
+
+local function computeCoarse(from, to)
+	local ok, path = pcall(function()
+		local p = PathfindingService:CreatePath({
+			AgentRadius = math.clamp(V.W * 0.5 + 0.4, 1.5, 6),
+			AgentHeight = math.clamp(V.H + 0.5, 5, 14),
+			AgentCanJump = false,
+			AgentCanClimb = false,
+			WaypointSpacing = math.huge,
+		})
+		p:ComputeAsync(from, to)
+		return p
+	end)
+	if not ok or not path or path.Status ~= Enum.PathStatus.Success then return nil end
+	local wps = path:GetWaypoints()
+	if #wps < 2 then return nil end
+	local pts = { from }
+	for i = 2, #wps do pts[#pts + 1] = wps[i].Position end
+	pts[#pts + 1] = to
+	return pts
+end
+
+-- ตัดเส้นหยาบให้ยาวไม่เกิน horizon (คืนค่า: เส้นที่ตัดแล้ว, ถึงปลายทางจริงหรือยัง)
+local function sliceCoarse(coarse, horizon)
+	local out, acc = { coarse[1] }, 0
+	for i = 2, #coarse do
+		local a, b = coarse[i - 1], coarse[i]
+		local d = flatDist(a, b)
+		if d > 0.01 and acc + d >= horizon then
+			out[#out + 1] = a:Lerp(b, (horizon - acc) / d)
+			return out, false
+		end
+		acc += d
+		out[#out + 1] = b
+	end
+	return out, true
+end
+
+------------------------------------------------------------
+-- Path utils
+------------------------------------------------------------
+local function buildPath(points)
+	local pts, cum = { points[1] }, { 0 }
+	for i = 2, #points do
+		local p = points[i]
+		local d = flatDist(p, pts[#pts])
+		if d > 0.5 then
+			pts[#pts + 1] = p
+			cum[#pts] = cum[#pts - 1] + d
+		end
+	end
+	if #pts < 2 then
+		pts[2] = pts[1] + Vector3.new(0, 0, -0.6)
+		cum[2] = 0.6
+	end
+	return { pts = pts, cum = cum, len = cum[#pts], base = 1 }
+end
+
+local function pathAt(path, s)
+	s = math.clamp(s, 0, path.len)
+	local pts, cum = path.pts, path.cum
+	local i = path.base
+	if cum[i] > s then i = 1 end
+	while i < #pts - 1 and cum[i + 1] < s do i += 1 end
+	local a, b = pts[i], pts[i + 1]
+	local segLen = cum[i + 1] - cum[i]
+	local t = segLen > 1e-6 and (s - cum[i]) / segLen or 0
+	return a:Lerp(b, t), flatUnit(b - a) or Vector3.new(0, 0, -1)
+end
+
+local function advanceBase(path, s)
+	while path.base < #path.pts - 1 and path.cum[path.base + 1] < s do
+		path.base += 1
+	end
+end
+
+-- ทำมุมโค้ง แต่ตรวจโค้งทุกครั้ง ถ้าโค้งตัดเข้าไปชนจะลดรัศมีลง (สุดท้ายใช้มุมแหลมเดิม)
+local function filletPoints(points, radius)
+	if #points < 3 then return points end
+	local out = { points[1] }
+	for i = 2, #points - 1 do
+		local P, A0, C0 = points[i], points[i - 1], points[i + 1]
+		local v1 = Vector3.new(A0.X - P.X, 0, A0.Z - P.Z)
+		local v2 = Vector3.new(C0.X - P.X, 0, C0.Z - P.Z)
+		local l1, l2 = v1.Magnitude, v2.Magnitude
+		if l1 < 0.5 or l2 < 0.5 then
+			out[#out + 1] = P
+		else
+			local d = math.min(radius, l1 * 0.5, l2 * 0.5)
+			local placed = false
+			while d >= 0.8 do
+				local A = P + v1.Unit * d
+				local C = P + v2.Unit * d
+				local curve, ok = {}, true
+				for k = 0, 4 do
+					local t = k / 4
+					local pt = A:Lerp(P, t):Lerp(P:Lerp(C, t), t)
+					if k >= 1 and k <= 3 then
+						local f = floorAt(pt.X, pt.Z, pt.Y)
+						if not f or not volumeFree(pt.X, pt.Z, f) then ok = false break end
+					end
+					curve[#curve + 1] = pt
+				end
+				if ok then
+					for _, c in ipairs(curve) do out[#out + 1] = c end
+					placed = true
+					break
+				end
+				d = d * 0.5
+			end
+			if not placed then out[#out + 1] = P end
+		end
+	end
+	out[#out + 1] = points[#points]
+	return out
+end
+
+local function simplify(points)
+	if #points <= 2 then return points end
+	local out = { points[1] }
+	for i = 2, #points - 1 do
+		local a, b, c = out[#out], points[i], points[i + 1]
+		local d1, d2 = flatUnit(b - a), flatUnit(c - b)
+		if d1 and d2 then
+			if math.abs(signedAngle(d1, d2)) > math.rad(1.5) or flatDist(a, b) > 8 then
+				out[#out + 1] = b
+			end
+		end
+	end
+	out[#out + 1] = points[#points]
+	return out
+end
+
+local function finalizePath(points)
+	local pts = simplify(points)
+	pts = filletPoints(pts, math.clamp(Nav.R * 1.5, 2, 6))
+	return buildPath(pts)
+end
+
+------------------------------------------------------------
+-- เส้นนำทาง
+------------------------------------------------------------
+local lineFolder, lineSegs = nil, {}
+local currentPath, currentTarget = nil, nil
+
+local function clearLine()
+	if lineFolder then lineFolder:Destroy() lineFolder = nil end
+	lineSegs = {}
+end
+
+local function drawLine(path, target)
+	clearLine()
+	currentPath, currentTarget = path, target
+	if not showLine then return end
+	lineFolder = Instance.new("Folder")
+	lineFolder.Name = "AutoDrive_PathLine"
+	lineFolder.Parent = Workspace
+
+	local function mk(size, cf, color, transp, shape)
+		local p = Instance.new("Part")
+		p.Anchored = true
+		p.CanCollide = false
+		p.CanQuery = false
+		p.CanTouch = false
+		p.CastShadow = false
+		p.Material = Enum.Material.Neon
+		p.Color = color
+		p.Transparency = transp
+		p.Size = size
+		p.CFrame = cf
+		if shape then p.Shape = shape end
+		p.Parent = lineFolder
+		return p
+	end
+
+	local up = Vector3.new(0, 1.2, 0)
+	local pts = path.pts
+	for i = 1, #pts - 1 do
+		local a, b = pts[i] + up, pts[i + 1] + up
+		local len = (b - a).Magnitude
+		if len > 0.05 then
+			local seg = mk(Vector3.new(0.5, 0.5, len), CFrame.lookAt((a + b) / 2, b), Color3.fromRGB(0, 230, 255), 0.15)
+			lineSegs[#lineSegs + 1] = { part = seg, endCum = path.cum[i + 1] }
+		end
+	end
+	-- เสาปักจุดหมาย
+	mk(Vector3.new(1, 70, 1), CFrame.new(target + Vector3.new(0, 35, 0)), Color3.fromRGB(255, 220, 60), 0.4)
+	mk(Vector3.new(4, 4, 4), CFrame.new(target + Vector3.new(0, 2, 0)), Color3.fromRGB(255, 220, 60), 0.3, Enum.PartType.Ball)
+end
+
+local function trimLine(s)
+	while lineSegs[1] and lineSegs[1].endCum < s - 2 do
+		lineSegs[1].part:Destroy()
+		table.remove(lineSegs, 1)
+	end
+end
+
+------------------------------------------------------------
+-- Actor (รถ / ตัวละคร)
+------------------------------------------------------------
+local function makeActor(foot)
+	if foot then
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if not hrp then return nil end
+		return {
+			model = char,
+			seatVehicle = nil,
+			pivot = function() return hrp.CFrame end,
+			set = function(cf)
+				hrp.CFrame = cf
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				hrp.AssemblyAngularVelocity = Vector3.zero
+			end,
+		}
+	end
+	local v = getMyVehicle()
+	if not v then return nil end
+	local roots = collectRoots(v)
+	return {
+		model = v,
+		seatVehicle = v,
+		pivot = function() return v:GetPivot() end,
+		set = function(cf)
+			v:PivotTo(cf)
+			zeroVelocity(roots)
+		end,
+	}
+end
+
+------------------------------------------------------------
+-- Drive
+------------------------------------------------------------
+local LEAD = 0.05
+
+-- มองไปข้างหน้าตามเส้นทาง คืนระยะที่เจอสิ่งกีดขวางครั้งแรก (nil = โล่ง)
+local function scanAhead(path, s0, dist, y0)
+	local saved = Nav.R
+	Nav.R = math.max(Nav.Rmin, saved * 0.88) -- เผื่อเส้นที่ถูกลดมุมเล็กน้อย จะได้ไม่ตรวจเจอซ้ำเพราะเศษทศนิยม
+	local lastY, s = y0, s0
+	local sEnd = math.min(s0 + dist, path.len)
+	local blockedAt = nil
+	while s < sEnd do
+		s = math.min(s + CONFIG.GuardStep, sEnd)
+		local p = pathAt(path, s)
+		local f = floorAt(p.X, p.Z, lastY)
+		if not f or not volumeFree(p.X, p.Z, f) then
+			blockedAt = s - s0
+			break
+		end
+		lastY = f
+	end
+	Nav.R = saved
+	return blockedAt
+end
+
+-- คืนค่า: result, finalCF, extra
+-- result: arrived / replan / stuck / stopped / lost / dead / unseated
+local function driveRoute(actor, path, guard, myId, isFinal)
+	local pivot = actor.pivot()
+	local planS, planAlt = 0, pivot.Position.Y
+	local _, t0 = pathAt(path, 0)
+	local heading = flatUnit((pivot * CFrame.Angles(0, -math.rad(yawOffset), 0)).LookVector) or t0
+	local pitchS = 0
+	local result, extra = "stopped", nil
+	local tween, unseatedAt
+	local blockedCount, guardT = 0, 0
+	local stuckPos, stuckT = pivot.Position, os.clock()
+	local endGap = isFinal and 1 or math.min(14, path.len * 0.25)
+
+	local cfv = Instance.new("CFrameValue")
+	cfv.Value = pivot
+	local conn = cfv.Changed:Connect(function(v) actor.set(v) end)
+
+	while true do
+		if runId ~= myId then result = "stopped" break end
+		if not actor.model.Parent then result = "lost" break end
+		if not isAlive() then result = "dead" break end
+		local now = os.clock()
+		if actor.seatVehicle then
+			if isSeatedIn(actor.seatVehicle) then
+				unseatedAt = nil
+			else
+				unseatedAt = unseatedAt or now
+				if now - unseatedAt > 1.5 then result = "unseated" break end
+			end
+		end
+		local cur = actor.pivot()
+		if (cur.Position - cfv.Value.Position).Magnitude > 20 then result = "replan" break end
+
+		if (cur.Position - stuckPos).Magnitude > 3 then
+			stuckPos, stuckT = cur.Position, now
+		elseif now - stuckT > CONFIG.StuckTime and planS > 5 then
+			local _, tg = pathAt(path, planS)
+			extra = { pos = cur.Position, dir = tg }
+			result = "stuck"
+			break
+		end
+
+		local remaining = path.len - planS
+		if remaining <= endGap then result = "arrived" break end
+
+		local baseSpeed = isFoot and CONFIG.WalkSpeed or CONFIG.Speed -- อ่านค่าสดทุกรอบ = ปรับความเร็วระหว่างทางได้
+		local _, t1 = pathAt(path, planS)
+		local _, t2 = pathAt(path, math.min(planS + 14, path.len))
+		local curveAng = math.abs(signedAngle(t1, t2))
+		local speedMul = math.clamp(1 - curveAng / math.rad(100), 0.35, 1)
+		local slow = isFinal and math.clamp(remaining / 25, 0.3, 1) or 1
+		local effSpeed = math.max(baseSpeed * speedMul * slow, 4)
+		local dt = math.clamp(CONFIG.MaxStepLen / effSpeed, 0.04, CONFIG.StepTime)
+		local stepDist = math.min(effSpeed * dt, remaining)
+		local nextS = planS + stepDist
+
+		-- มองไปข้างหน้าตามความเร็ว: เจอของขวางแล้วหยุดวางแผนใหม่ก่อนชน
+		if guard and now - guardT >= 0.2 then
+			guardT = now
+			local look = math.max(CONFIG.MinLook, baseSpeed * CONFIG.LookAhead)
+			local hitAt = scanAhead(path, planS, look, planAlt - hoverNow())
+			if hitAt then
+				blockedCount += 1
+				if blockedCount >= 2 or hitAt < math.max(8, baseSpeed * 0.4) then
+					result = "replan"
+					break
+				end
+			else
+				blockedCount = 0
+			end
+		end
+
+		local np = pathAt(path, nextS)
+		local _, aheadTan = pathAt(path, math.min(nextS + 3, path.len))
+		local newHeading = turnToward(heading, aheadTan, CONFIG.TurnRate * dt)
+
+		local hv = hoverNow()
+		local margin = isFoot and 0.2 or CONFIG.Margin
+		local function groundAt(p)
+			local r = Workspace:Raycast(Vector3.new(p.X, planAlt + scanUp(), p.Z), Vector3.new(0, -3000, 0), rayParams)
+			return r and r.Position.Y or nil
+		end
+		local gNow = groundAt(np) or (planAlt - hv)
+		local nextAlt = gNow + hv
+		for d = 4, 24, 4 do
+			local p = pathAt(path, math.min(nextS + d, path.len))
+			local g = groundAt(p)
+			if g then
+				nextAlt = math.max(nextAlt, g + hv + margin - d * CONFIG.ClimbSlope)
+			end
+		end
+		nextAlt = math.max(nextAlt, planAlt - stepDist * CONFIG.DescendSlope, gNow + hv)
+
+		if isFoot then
+			pitchS = 0
+		elseif stepDist > 0.3 then
+			local pitchT = math.clamp(math.atan2(nextAlt - planAlt, stepDist), -0.8, 0.8)
+			pitchS = pitchS + (pitchT - pitchS) * 0.4
+		end
+
+		local nextPos = Vector3.new(np.X, nextAlt, np.Z)
+		local fwd = Vector3.new(newHeading.X * math.cos(pitchS), math.sin(pitchS), newHeading.Z * math.cos(pitchS))
+		local newCF = CFrame.lookAt(nextPos, nextPos + fwd) * CFrame.Angles(0, math.rad(yawOffset), 0)
+
+		if Workspace.StreamingEnabled and now % 1 < dt then
+			task.spawn(function()
+				pcall(function() Workspace:RequestStreamAroundAsync(pathAt(path, math.min(planS + 150, path.len)), 0.4) end)
+			end)
+		end
+
+		local dist3 = (nextPos - cfv.Value.Position).Magnitude
+		local T = math.max(dist3 / effSpeed, 0.04)
+		if tween then tween:Cancel() end
+		tween = TweenService:Create(cfv, TweenInfo.new(T, Enum.EasingStyle.Linear), { Value = newCF })
+		tween:Play()
+
+		planS, planAlt, heading = nextS, nextAlt, newHeading
+		advanceBase(path, planS)
+		trimLine(planS)
+		task.wait(math.max(T - LEAD, 0.02))
+	end
+
+	if result == "arrived" and tween and tween.PlaybackState == Enum.PlaybackState.Playing then
+		tween.Completed:Wait()
+	end
+	local finalCF = cfv.Value
+	if tween then tween:Cancel() end
+	conn:Disconnect()
+	cfv:Destroy()
+	return result, finalCF, extra
+end
+
+local function holdActor(actor, cf, seconds)
+	local t0 = os.clock()
+	while actor.model.Parent and os.clock() - t0 < seconds do
+		actor.set(cf)
+		RunService.Heartbeat:Wait()
+	end
+end
+
+-- วางแผนทีละช่วง: คืนค่า path, info, final, unresolved
+-- ลองเผื่อระยะให้แคบลงตามลำดับ ถ้ายังหาทางเลี่ยงไม่ได้ ก็จะไม่ยอมพุ่งทะลุ
+local function planWindow(from, stand, abort)
+	local dist = flatDist(from, stand)
+	local final = dist <= CONFIG.Horizon
+
+	-- ให้แมพช่วงข้างหน้าโหลดก่อนวางแผน (StreamingEnabled)
+	if Workspace.StreamingEnabled then
+		local ahead = stand
+		if not final then
+			local dir = flatUnit(stand - from)
+			if dir then ahead = from + dir * CONFIG.Horizon end
+		end
+		pcall(function() Workspace:RequestStreamAroundAsync(ahead, 1.5) end)
+		if abort() then return nil end
+	end
+
+	local coarse
+	local full = computeCoarse(from, stand)
+	if abort() then return nil end
+	if full then
+		coarse, final = sliceCoarse(full, CONFIG.Horizon)
+	elseif final then
+		coarse = { from, stand }
+	else
+		local dir = flatUnit(stand - from) or Vector3.new(0, 0, -1)
+		local g = from + dir * CONFIG.Horizon
+		coarse = { from, Vector3.new(g.X, from.Y, g.Z) }
+	end
+
+	local bestPath, bestInfo
+	local lastR = nil
+	for _, sc in ipairs({ 1, 0.75, 0.55 }) do
+		Nav.R = math.max(Nav.R0 * sc, Nav.Rmin)
+		if lastR and Nav.R >= lastR - 0.05 then break end
+		lastR = Nav.R
+		local ok, refined, info = pcall(refineRoute, coarse, abort)
+		if abort() then return nil end
+		if ok and refined then
+			local path = finalizePath(refined)
+			if info.unresolved == 0 then return path, info, final, false end
+			if not bestInfo or info.unresolved < bestInfo.unresolved then bestPath, bestInfo = path, info end
+		end
+	end
+	return bestPath, bestInfo, final, true
+end
+
+local function moveTo(target, foot, myId)
+	if foot then
+		if not prepareFoot() then return "dead" end
+	else
+		local v = getMyVehicle()
+		if not v then return "lost" end
+		prepareVehicle(v)
+	end
+
+	local abort = function() return runId ~= myId end
+	local fails = 0
+
+	for _ = 1, 80 do
+		if abort() then return "stopped" end
+		refreshIgnore()
+		local actor = makeActor(foot)
+		if not actor then return "lost" end
+		local pivot = actor.pivot()
+		local fy = floorAt(pivot.Position.X, pivot.Position.Z, pivot.Position.Y - hoverNow())
+			or (pivot.Position.Y - hoverNow())
+		local from = Vector3.new(pivot.Position.X, fy, pivot.Position.Z)
+		local gy = floorAt(target.X, target.Z, target.Y) or target.Y
+		local stand = Vector3.new(target.X, gy, target.Z)
+		local dist = flatDist(from, stand)
+
+		if dist <= 2.5 then
+			holdActor(actor, pivot, CONFIG.DwellTime)
+			return "arrived"
+		end
+
+		-- ตรึงตำแหน่งไว้ระหว่างคิดเส้นทาง (ไม่ให้รถ/ตัวละครไหลหรือตก)
+		local holdCF = pivot
+		local holdConn = RunService.Heartbeat:Connect(function() actor.set(holdCF) end)
+		print("[AutoDrive] หาเส้นทาง...")
+		local ok, path, info, final, unresolved = pcall(planWindow, from, stand, abort)
+		holdConn:Disconnect()
+		if not ok then
+			warn("[AutoDrive] plan error: " .. tostring(path))
+			return "failed"
+		end
+		if abort() then return "stopped" end
+		if not path or unresolved then
+			return "blocked"
+		end
+
+		drawLine(path, target)
+		local result, finalCF, extra = driveRoute(actor, path, true, myId, final)
+
+		if result == "arrived" then
+			if final then
+				holdActor(actor, finalCF, CONFIG.DwellTime)
+				return "arrived"
+			end
+			-- จบช่วงกลางทาง -> วางแผนช่วงต่อไป (ถ้าเดินไปได้น้อยหรือเป็นเส้นบางส่วน ให้นับว่าไม่คืบหน้า)
+			local gain = dist - flatDist(finalCF.Position, stand)
+			if info and info.partial and gain < 4 then fails += 1 else fails = 0 end
+		elseif result == "replan" or result == "stuck" then
+			if result == "stuck" and extra then
+				-- จุดที่ติดจริงแต่ตรวจไม่เจอ: จำไว้เป็นสิ่งกีดขวางเสมือน แล้วอ้อมจุดนี้
+				local d = extra.dir or Vector3.new(0, 0, -1)
+				local ahead = extra.pos + d * (V.L * 0.5 + 1.5)
+				table.insert(Nav.virtual, { x = ahead.X, z = ahead.Z, r = 2.5, exp = os.clock() + 90 })
+				print("[AutoDrive] ติด! จำจุดนี้แล้วเลี่ยง")
+			else
+				print("[AutoDrive] มีของขวาง วางแผนใหม่")
+			end
+			local gain = dist - flatDist(finalCF.Position, stand)
+			if gain < 4 then fails += 1 else fails = 0 end
+			if fails >= 6 then return "failed" end
+			task.wait(0.3)
+		else
+			return result
+		end
+	end
+	return "failed"
+end
+
+
+------------------------------------------------------------
+-- BOT : ตกปลา -> เต็มกระเป๋า -> ขาย -> (ไม่มีเหยื่อ) ATM ถอน -> ซื้อเหยื่อ -> กลับไปตกโซนเดิม
+------------------------------------------------------------
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local XXSpin          = ReplicatedStorage:WaitForChild("XXSpin", 15)
+local FishingAction   = XXSpin and XXSpin:WaitForChild("FishingAction", 5)
+local FishingEvent    = XXSpin and XXSpin:WaitForChild("FishingEvent", 5)
+local ShopAction      = XXSpin and XXSpin:WaitForChild("ShopAction", 5)
+local BankAction      = XXSpin and XXSpin:WaitForChild("BankAction", 5)
+local HurricaneAction = ReplicatedStorage:WaitForChild("HurricaneAction", 5)
+
+local function tryRequire(name)
+	local m = XXSpin and XXSpin:FindFirstChild(name)
+	if not m then return nil end
+	local ok, r = pcall(require, m)
+	return ok and r or nil
+end
+local XXNet         = tryRequire("XXNet")
+local CarryCapacity = tryRequire("CarryCapacity")
+local FishingData   = tryRequire("FishingData")
+
+if not (XXNet and FishingAction and ShopAction and BankAction) then
+	warn("[FishBot] ไม่พบ Remote/XXNet ของเกม (XXSpin) — ระบบตกปลา/ซื้อขายอาจใช้งานไม่ได้")
+end
+local function token() return XXNet.token() end
+
+------------------------------------------------------------
+-- ข้อมูลเหยื่อ (ราคาอ่านจาก FishingData ถ้าอ่านได้ ไม่งั้นใช้ค่าสำรอง)
+------------------------------------------------------------
+local BAIT_ORDER = { "WormtecRegular", "WormtecPro", "WormtecUltimate", "PrawntecRegular", "PrawntecPro", "PrawntecUltimate", "Squidtec", "LeviathanLure" }
+local BAIT = {
+	WormtecRegular   = { cost = 20,   ammo = "fish_bait_wormtec_regular",   name = "Red Worm" },
+	WormtecPro       = { cost = 25,   ammo = "fish_bait_wormtec_pro",       name = "Night Crawler" },
+	WormtecUltimate  = { cost = 30,   ammo = "fish_bait_wormtec_ultimate",  name = "Golden Worm" },
+	PrawntecRegular  = { cost = 35,   ammo = "fish_bait_prawntec_regular",  name = "Sea Shrimp" },
+	PrawntecPro      = { cost = 40,   ammo = "fish_bait_prawntec_pro",      name = "Tiger Prawn" },
+	PrawntecUltimate = { cost = 45,   ammo = "fish_bait_prawntec_ultimate", name = "King Prawn" },
+	Squidtec         = { cost = 100,  ammo = "fish_bait_squidtec",          name = "Deep Squid" },
+	LeviathanLure    = { cost = 2000, ammo = "fish_bait_leviathan",         name = "Kraken Lure" },
+}
+if FishingData and typeof(FishingData.BAITS) == "table" then
+	for k, d in pairs(FishingData.BAITS) do
+		if BAIT[k] and typeof(d) == "table" then
+			BAIT[k].cost = tonumber(d.cost) or BAIT[k].cost
+			BAIT[k].ammo = d.ammoType or BAIT[k].ammo
+			BAIT[k].name = d.displayName or BAIT[k].name
+		end
+	end
+end
+local ZONE_BAIT = {
+	["Deep Sea Island (Lv.75)"]   = "Squidtec",
+	["Whale Waters (Lv.75)"]      = "Squidtec",
+	["Leviathan's Abyss (Lv.85)"] = "LeviathanLure",
+}
+local CAST_FIXED = { -- จุดโยนเบ็ดที่รู้แน่ (ถ้าไม่มี สคริปต์จะหาจุดน้ำรอบ ๆ เอง)
+	["Lil' Pond (Lv.1)"] = Vector3.new(152.2025, 250.2031, -822.2089),
 }
 
--- โซนตกปลา (minLv = เลเวลต่ำสุดที่ใช้โซนนี้) ช่วง 20-25 ใช้โซน 2 ต่อ
-local ZONES = {
-    { name = "โซน 1 (Lv 1-9)",  minLv = 1,
-      stand = V(106.90, 243.49, -793.63),
-      cast  = V(138.88841247558594, 239.48710632324219, -825.2811279296875) },
-    { name = "โซน 2 (Lv 10-24)", minLv = 10,
-      stand = V(451.18, 216.17, -891.34),
-      cast  = V(481.9892578125, 212.169921875, -924.13189697265625) },
-    { name = "โซน 3 (Lv 25+)",  minLv = 25,
-      stand = V(-431.80, 233.95, 849.43),
-      cast  = V(-453.96371459960938, 229.82894897460938, 809.87103271484375) },
+local function norm(s)
+	local x = tostring(s):lower():gsub("fish_bait_", ""):gsub("[%s_]", "")
+	return x
+end
+local baitNorm = {}
+for k, d in pairs(BAIT) do
+	baitNorm[norm(k)] = k
+	baitNorm[norm(d.ammo)] = k
+end
+
+local BAIT_LABEL, BAIT_BY_LABEL = {}, {}
+for _, k in ipairs(BAIT_ORDER) do
+	local l = ("%s (%s) $%d"):format(BAIT[k].name, k, BAIT[k].cost)
+	BAIT_LABEL[#BAIT_LABEL + 1] = l
+	BAIT_BY_LABEL[l] = k
+end
+
+------------------------------------------------------------
+-- สถานะบอท
+------------------------------------------------------------
+local BOT = {
+	Running = false, State = "ว่าง",
+	Zone = nil, Move = "foot",
+	Bait = "WormtecRegular", BuyCount = 50, BuyChunk = 1, BagFull = 17,
+	TweenSpeed = 45, FastSpeed = 50, FastOn = false, AnchorFish = false,
+	StepDelay = 0.25, FinishDelay = 0.35, MinigameTimeout = 40, MinBiteWait = 1.0, AfterBiteDelay = 0.4,
+	DefaultGUID = "6c97cf5b-87b8-4b36-a735-5f9a1248963f",
+	castTime = 0, bite = nil, fastConn = nil, evConn = nil,
+}
+local ZONE_NAMES = {}
+for _, p in ipairs(POINTS) do
+	if p.kind == "zone" then ZONE_NAMES[#ZONE_NAMES + 1] = p.name end
+end
+BOT.Zone = ZONE_NAMES[1]
+
+local SELL_POS = pointByName["จุดขายปลา"].pos
+local BAIT_POS = pointByName["จุดซื้อเหยื่อ"].pos
+local ATM_POS  = pointByName["จุด ATM"].pos
+
+local MODE_ORDER = { "เดินเท้า (หลบสิ่งกีดขวาง)", "ขับรถ", "Tween ตรง", "เดินปกติ (Fast Walk)" }
+local MODE_KEY = {
+	["เดินเท้า (หลบสิ่งกีดขวาง)"] = "foot",
+	["ขับรถ"] = "car",
+	["Tween ตรง"] = "tween",
+	["เดินปกติ (Fast Walk)"] = "walk",
 }
 
---=====================================================================
---  REMOTES
---=====================================================================
-local FishingRemote = RS:WaitForChild("MD_FishingRemote", 10)
-local ATMRemote     = RS:WaitForChild("MD_ATMRemote", 10)
-local RentalRemote  = RS:WaitForChild("MD_HouseRentalRemote", 10)
-local ItemsEvent    = RS:WaitForChild("MD_ItemsEvent", 10)
-local CookRemote    = RS:WaitForChild("MD_CookRemote", 10)
-local CashFX        = RS:WaitForChild("MD_CashPickupFX", 10)
+local function pick(v)
+	if type(v) == "table" then v = v[1] or v.Title end
+	return v
+end
+local function root()
+	local c = player.Character
+	return c and c:FindFirstChild("HumanoidRootPart")
+end
+local function live(myId) return runId == myId end
+local function botLive(myId) return BOT.Running and runId == myId end
 
-if RentalRemote then
-    pcall(function()
-        RentalRemote.OnClientEvent:Connect(function(...)
-            if not alive() then return end
-            local parts = {}
-            for _, v in ipairs({ ... }) do table.insert(parts, tostring(v)) end
-            print("[AutoFish] 🏪 Rental:", table.concat(parts, " | "))
-        end)
-    end)
+local function restoreChar()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then pcall(function() hum.PlatformStand = false end) end
+end
+local function setAnchor(on)
+	local r = root()
+	if r then pcall(function() r.Anchored = on end) end
 end
 
---=====================================================================
---  STATE
---=====================================================================
-local Window
-local running      = false
-local loopActive   = false
-local activeTween  = nil
-local activeBeam   = nil
-local statusSetter = nil
-local shiftStarted = false
-local rodOwned     = false
-local needSell     = true
-local catchCount   = 0
-local lastEquipTry = 0
-local baitFailCount = 0
-local manualTest = false
-local hasTouchInterest = (type(firetouchinterest) == "function")
-
---=====================================================================
---  HELPERS
---=====================================================================
-local function notify(title, content, dur)
-    pcall(function()
-        WindUI:Notify({ Title = title, Content = content, Duration = dur or 3 })
-    end)
+------------------------------------------------------------
+-- กระเป๋า / เหยื่อ / เงิน / คันเบ็ด
+------------------------------------------------------------
+local function bagInfo()
+	if CarryCapacity and typeof(CarryCapacity.used) == "function" and typeof(CarryCapacity.limit) == "function" then
+		local ok1, u = pcall(CarryCapacity.used, player)
+		local ok2, l = pcall(CarryCapacity.limit, player)
+		if ok1 and ok2 then return tonumber(u) or 0, tonumber(l) or 0 end
+	end
+	local n = 0
+	for _, c in ipairs({ player:FindFirstChildOfClass("Backpack"), player.Character }) do
+		if c then
+			for _, i in ipairs(c:GetChildren()) do
+				if i:IsA("Tool") and i.Name ~= "Fists" and i:GetAttribute("IsMeleeFists") ~= true then n += 1 end
+			end
+		end
+	end
+	return n, 0
+end
+local function bagFull()
+	local u, l = bagInfo()
+	return u >= BOT.BagFull or (l > 0 and u >= l)
 end
 
-local function setStatus(text, color)
-    if statusSetter then pcall(statusSetter, text, color or Color3.fromRGB(200, 200, 200)) end
-    print("[AutoFish]", text)
+local function baitCounts()
+	local t, total = {}, 0
+	local f = player:FindFirstChild("XXBaitInventory")
+	if f then
+		for _, v in ipairs(f:GetChildren()) do
+			if v:IsA("IntValue") and v.Value > 0 then
+				local k = baitNorm[norm(v.Name)] or v.Name
+				t[k] = (t[k] or 0) + v.Value
+				total += v.Value
+			end
+		end
+	end
+	return t, total
+end
+local function hasBait(zonePoint)
+	local t, total = baitCounts()
+	local req = ZONE_BAIT[zonePoint.name]
+	if req then return (t[req] or 0) > 0 end
+	return total > 0
 end
 
-local function getCash() return math.floor(tonumber(player:GetAttribute("Cash")) or 0) end
-local function getBank() return math.floor(tonumber(player:GetAttribute("MD_Bank")) or 0) end
-local function getFishLevel() return math.floor(tonumber(player:GetAttribute("MD_FishingLevel")) or 1) end
-local function totalMoney() return getCash() + getBank() end
-
-local function getChar() return player.Character or player.CharacterAdded:Wait() end
-local function getHRP()
-    local c = player.Character
-    return c and c:FindFirstChild("HumanoidRootPart")
+local function getCash()
+	local v = tonumber(player:GetAttribute("Cash"))
+	if v == nil then v = tonumber(player:GetAttribute("Money")) end
+	return math.floor(v or 0)
+end
+local function getBank() return math.floor(tonumber(player:GetAttribute("Bank")) or 0) end
+local function fmtMoney(n)
+	local s = tostring(math.floor(n))
+	while true do
+		local k
+		s, k = s:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
+		if k == 0 then break end
+	end
+	return "$" .. s
 end
 
-local function findTool(pred)
-    for _, container in ipairs({ player:FindFirstChildOfClass("Backpack"), player.Character }) do
-        if container then
-            for _, t in ipairs(container:GetChildren()) do
-                if t:IsA("Tool") and pred(t) then return t end
-            end
-        end
-    end
-    return nil
+local function getRod()
+	local char = player.Character
+	if char then
+		for _, i in ipairs(char:GetChildren()) do
+			if i:IsA("Tool") and i.Name:find("FishingRod") then return i end
+		end
+	end
+	local bp = player:FindFirstChild("Backpack")
+	if bp then
+		for _, i in ipairs(bp:GetChildren()) do
+			if i:IsA("Tool") and i.Name:find("FishingRod") then return i end
+		end
+	end
+	return nil
+end
+local function equipRod(rod)
+	local char = player.Character
+	if not rod or not char then return rod end
+	if rod.Parent ~= char then
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if hum then hum:EquipTool(rod) task.wait(0.2) end
+	end
+	return rod
 end
 
-local function hasRod()
-    return findTool(function(t) return t.Name == CFG.ROD_ID end) ~= nil
+------------------------------------------------------------
+-- รถ (ใช้รถอะไรก็ได้ในตัวเรา ชื่อโมเดล = <ชื่อเรา>_<รหัสรถ>)
+------------------------------------------------------------
+local function parseCars(raw)
+	local list = {}
+	if typeof(raw) == "table" then
+		for _, v in ipairs(raw) do
+			if v ~= nil and tostring(v) ~= "" then list[#list + 1] = tostring(v) end
+		end
+	elseif typeof(raw) == "string" and raw ~= "" then
+		for t in string.gmatch(raw, "[^,%s|;]+") do list[#list + 1] = t end
+	end
+	return list
+end
+local function ownedCars()
+	local list = parseCars(player:GetAttribute("XXOwnedCars") or player:GetAttribute("XXBoughtCars"))
+	local active = tostring(player:GetAttribute("XXActiveCar") or "")
+	if active ~= "" then
+		local found = false
+		for _, c in ipairs(list) do if c == active then found = true end end
+		if not found then table.insert(list, 1, active) end
+	end
+	if #list == 0 then list = { CAR_ID } end
+	return list
 end
 
-local function heldRod()
-    local c = player.Character
-    return c and c:FindFirstChild(CFG.ROD_ID) ~= nil
+local function setCar(id)
+	if not id or id == "" then return end
+	CAR_ID = id
+	CAR_NAME = player.Name .. "_" .. id
+end
+do
+	local active = tostring(player:GetAttribute("XXActiveCar") or "")
+	if active ~= "" then setCar(active) end
 end
 
-local function getBaitCount()
-    local n = 0
-    for _, container in ipairs({ player:FindFirstChildOfClass("Backpack"), player.Character }) do
-        if container then
-            for _, t in ipairs(container:GetChildren()) do
-                if t:IsA("Tool")
-                    and t:GetAttribute("MD_FarmItem") == true
-                    and t.Name:lower():find(CFG.BAIT_MATCH, 1, true) then
-                    n = n + (tonumber(t:GetAttribute("MD_StackCount")) or 1)
-                end
-            end
-        end
-    end
-    return n
+local function spawnCar()
+	if getMyVehicle() then return true end
+	if not HurricaneAction or not XXNet then return false end
+	HurricaneAction:FireServer(token(), "spawn", CAR_ID, 1)
+	local t0 = os.clock()
+	while os.clock() - t0 < 8 do
+		if getMyVehicle() then task.wait(0.5) return true end
+		task.wait(0.2)
+	end
+	return false
+end
+local function carReady()
+	if not spawnCar() then return nil end
+	return ensureInCar()
 end
 
-local function pickZone(lv)
-    local z = ZONES[1]
-    for _, zz in ipairs(ZONES) do
-        if lv >= zz.minLv then z = zz end
-    end
-    return z
+------------------------------------------------------------
+-- การเคลื่อนที่: เดินเท้า(A*) / รถ / Tween ตรง / เดินปกติ(Fast Walk)
+------------------------------------------------------------
+local function setFast(on)
+	if BOT.fastConn then BOT.fastConn:Disconnect() BOT.fastConn = nil end
+	if not on then return end
+	BOT.fastConn = RunService.Heartbeat:Connect(function()
+		local c = player.Character
+		local h = c and c:FindFirstChildOfClass("Humanoid")
+		local r = c and c:FindFirstChild("HumanoidRootPart")
+		if h and r and not h.SeatPart and h.MoveDirection.Magnitude > 0 then
+			local m, v = h.MoveDirection.Unit, r.AssemblyLinearVelocity
+			r.AssemblyLinearVelocity = Vector3.new(m.X * BOT.FastSpeed, v.Y, m.Z * BOT.FastSpeed)
+		end
+	end)
 end
 
---=====================================================================
---  MOVEMENT (Tween)
---=====================================================================
-local function showBeam(fromPos, toPos, duration)
-    if activeBeam and activeBeam.Parent then activeBeam:Destroy() end
-    local dist = (toPos - fromPos).Magnitude
-    if dist < 2 then return end
-    local part = Instance.new("Part")
-    part.Name = "AutoFishGuide"
-    part.Anchored = true; part.CanCollide = false
-    part.CanQuery = false; part.CanTouch = false
-    part.Material = Enum.Material.Neon
-    part.Color = Color3.fromRGB(0, 255, 170)
-    part.Transparency = 0.35
-    part.Size = Vector3.new(0.4, 0.4, dist)
-    part.CFrame = CFrame.lookAt((fromPos + toPos) / 2, toPos)
-    part.Parent = workspace
-    activeBeam = part
-    task.delay(duration + 0.5, function()
-        if part and part.Parent then part:Destroy() end
-    end)
+local function footTravel(pos, myId)
+	exitSeat()
+	task.wait(0.2)
+	local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+	if hum then hum.PlatformStand = true end
+	local res = moveTo(pos, true, myId)
+	restoreChar()
+	return res
 end
 
-local function tweenWalk(targetPos, speed)
-    local char = getChar()
-    local hrp = char:WaitForChild("HumanoidRootPart", 5)
-    if not hrp then return false end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    if hum then hum.WalkSpeed = speed end
-
-    local startPos = hrp.Position
-    local flatDist = (Vector3.new(startPos.X, 0, startPos.Z) - Vector3.new(targetPos.X, 0, targetPos.Z)).Magnitude
-    if flatDist < 2 then
-        pcall(function() hrp.CFrame = CFrame.new(targetPos) end)
-        return true
-    end
-
-    local duration = math.max(flatDist / speed, 0.2)
-    showBeam(startPos, targetPos, duration)
-
-    if activeTween then pcall(function() activeTween:Cancel() end) end
-    activeTween = TweenService:Create(hrp, TweenInfo.new(duration, Enum.EasingStyle.Linear), { CFrame = CFrame.new(targetPos) })
-    local done = false
-    local conn = activeTween.Completed:Connect(function() done = true end)
-    activeTween:Play()
-
-    local t = 0
-    while not done and t < duration + 5 do
-        task.wait(0.05); t = t + 0.05
-        if not running or not alive() then pcall(function() activeTween:Cancel() end) break end
-        if not hrp or not hrp.Parent then break end
-    end
-    conn:Disconnect(); activeTween = nil
-    if hrp and hrp.Parent then pcall(function() hrp.CFrame = CFrame.new(targetPos) end) end
-    return true
+local function tweenStraight(pos, myId)
+	exitSeat()
+	local r = root()
+	if not r then return "dead" end
+	local goal = CFrame.new(pos + Vector3.new(0, 3, 0))
+	local dur = math.max((r.Position - goal.Position).Magnitude / math.max(BOT.TweenSpeed, 5), 0.1)
+	local was = r.Anchored
+	r.Anchored = true
+	local tw = TweenService:Create(r, TweenInfo.new(dur, Enum.EasingStyle.Linear), { CFrame = goal })
+	tw:Play()
+	while tw.PlaybackState == Enum.PlaybackState.Playing do
+		if not live(myId) or not isAlive() then
+			tw:Cancel()
+			r.Anchored = was
+			return "stopped"
+		end
+		task.wait(0.05)
+	end
+	r.Anchored = was
+	r.AssemblyLinearVelocity = Vector3.zero
+	return "arrived"
 end
 
---=====================================================================
---  COOK (ฟามเงิน)
---=====================================================================
-local onAccepted
-local FEEDBACK_ACCEPT = "Shift started. Get steak from the fridge."
+local function walkNormal(pos, myId)
+	exitSeat()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = root()
+	if not hum or not hrp then return "dead" end
+	local userFast = BOT.FastOn
+	setFast(true) -- เดินปกติ + ตัวเร่งความเร็ว (ค่าเริ่มต้น 50)
+	local result = "failed"
 
-if CookRemote then
-    CookRemote.OnClientEvent:Connect(function(action, ...)
-        if not alive() then return end
-        local msg = tostring(({ ... })[1] or "")
-        if action == "Feedback" then
-            local lower = msg:lower()
-            if (lower:find("shift started") or lower:find("get steak")) and not shiftStarted then
-                shiftStarted = true
-                if onAccepted then onAccepted() end
-            end
-        end
-    end)
+	local function finish(res)
+		setFast(userFast)
+		return res
+	end
+
+	for _ = 1, 8 do
+		if not live(myId) then return finish("stopped") end
+		if not isAlive() or not hrp.Parent then return finish("dead") end
+		local path = PathfindingService:CreatePath({ AgentRadius = 2.2, AgentHeight = 5.5, AgentCanJump = true, WaypointSpacing = 6 })
+		local ok = pcall(function() path:ComputeAsync(hrp.Position, pos) end)
+		if ok and path.Status == Enum.PathStatus.Success then
+			local wps = path:GetWaypoints()
+			local stuck = false
+			for i = 2, #wps do
+				local wp = wps[i]
+				if wp.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
+				hum:MoveTo(wp.Position)
+				local t0, lastPos, lastT = os.clock(), hrp.Position, os.clock()
+				while flatDist(hrp.Position, wp.Position) > 3.5 do
+					if not live(myId) then return finish("stopped") end
+					if not isAlive() then return finish("dead") end
+					local now = os.clock()
+					if now - lastT > 1.2 then
+						if (hrp.Position - lastPos).Magnitude < 1.5 then stuck = true break end
+						lastPos, lastT = hrp.Position, now
+					end
+					if now - t0 > 12 then stuck = true break end
+					hum:MoveTo(wp.Position)
+					task.wait(0.05)
+				end
+				if stuck or flatDist(hrp.Position, pos) < 4 then break end
+			end
+			if flatDist(hrp.Position, pos) < 5 then return finish("arrived") end
+			if stuck then hum.Jump = true end
+		else
+			-- คำนวณทางไม่ได้ (เช่นจุดหมายอยู่บนน้ำ) -> เดินตรงเข้าหา
+			hum:MoveTo(pos)
+			local t0 = os.clock()
+			while flatDist(hrp.Position, pos) > 5 and os.clock() - t0 < 6 and live(myId) do task.wait(0.1) end
+			if flatDist(hrp.Position, pos) < 8 then return finish("arrived") end
+		end
+		task.wait(0.2)
+	end
+	if flatDist(hrp.Position, pos) < 8 then result = "arrived" end
+	return finish(result)
 end
 
-local function resolve(...)
-    local obj = workspace
-    for _, n in ipairs({ ... }) do
-        if type(n) == "number" then obj = obj:GetChildren()[n] else obj = obj:FindFirstChild(n) end
-        if not obj then return nil end
-    end
-    return obj
+local function goTo(pos, label, myId)
+	BOT.State = "เดินทางไป " .. label
+	local function near()
+		local r = root()
+		return r and flatDist(r.Position, pos) < 7
+	end
+	if near() then return true end
+
+	local mode, res = BOT.Move, "failed"
+	if mode == "car" then
+		local car = carReady()
+		if car then
+			res = moveTo(pos, false, myId)
+			exitSeat()
+		else
+			res = "nocar"
+		end
+		if res ~= "stopped" and not near() then
+			notify("รถไปไม่ถึง (" .. tostring(res) .. ") ลงเดินต่อ")
+			res = footTravel(pos, myId)
+		end
+	elseif mode == "foot" then
+		res = footTravel(pos, myId)
+	elseif mode == "tween" then
+		res = tweenStraight(pos, myId)
+	else
+		res = walkNormal(pos, myId)
+	end
+
+	if res == "arrived" or near() then return true end
+	if res ~= "stopped" then notify("ไป " .. label .. " ไม่ถึง: " .. tostring(res)) end
+	return false
 end
 
-local function getShiftObj()
-    return resolve("Map", "Tiles", "ShoppingTile", "SteakHouse", "Interior", "SteakHouseBeacon", "TouchPart", "MD_CookShift")
+------------------------------------------------------------
+-- ตกปลา (จากสคริปต์เดิม: cast -> รอ bite -> reel_step -> finish)
+------------------------------------------------------------
+if FishingEvent then
+	BOT.evConn = FishingEvent.OnClientEvent:Connect(function(...)
+		if BOT.castTime == 0 then return end
+		if os.clock() - BOT.castTime < BOT.MinBiteWait then return end
+		local kind, guid, fish, steps = ...
+		if kind ~= "bite" then return end
+		BOT.bite = { guid = guid, fish = fish, steps = tonumber(steps) }
+	end)
 end
 
-local function getFridgeObj()
-    local interior = resolve("Map", "Tiles", "ShoppingTile", "SteakHouse", "Interior")
-    if not interior then return nil end
-    local fridge = interior:FindFirstChild("Fridge")
-    if not fridge then return nil end
-    local base = fridge:FindFirstChild("Base")
-    if base then return base:FindFirstChild("MD_CookFridge") or base end
-    for _, d in pairs(fridge:GetDescendants()) do
-        if d.Name == "MD_CookFridge" then return d end
-    end
-    return nil
+local function waitFor(cond, timeout, myId)
+	local t0 = os.clock()
+	while os.clock() - t0 < timeout do
+		if not botLive(myId) then return false end
+		if cond() then return true end
+		task.wait(0.1)
+	end
+	return false
 end
 
-local function objPos(obj)
-    if not obj then return nil end
-    if obj:IsA("BasePart") then return obj.Position end
-    if obj:IsA("Model") then
-        local ok, cf = pcall(function() return obj:GetPivot() end)
-        if ok and cf then return cf.Position end
-    end
-    local par = obj.Parent
-    while par and par ~= workspace do
-        if par:IsA("BasePart") then return par.Position end
-        if par:IsA("Model") then
-            local ok, cf = pcall(function() return par:GetPivot() end)
-            if ok and cf then return cf.Position end
-        end
-        par = par.Parent
-    end
-    return nil
+-- หาจุดน้ำ (Terrain Water) รอบจุดยืน ภายในระยะโยน ~54 studs
+local function waterPoints(zone)
+	local list = {}
+	if CAST_FIXED[zone.name] then list[1] = CAST_FIXED[zone.name] end
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Include
+	rp.FilterDescendantsInstances = { Workspace.Terrain }
+	rp.IgnoreWater = false
+	local c = zone.pos
+	for _, r in ipairs({ 0, 14, 28, 42, 54 }) do
+		for i = 0, 11 do
+			local a = i * math.pi / 6
+			local x, z = c.X + math.cos(a) * r, c.Z + math.sin(a) * r
+			local hit = Workspace:Raycast(Vector3.new(x, c.Y + 40, z), Vector3.new(0, -120, 0), rp)
+			if hit and hit.Material == Enum.Material.Water then list[#list + 1] = hit.Position end
+			if r == 0 then break end
+		end
+	end
+	if #list == 0 then list[1] = c end
+	return list
 end
 
-local function getGrillObj()
-    local interior = resolve("Map", "Tiles", "ShoppingTile", "SteakHouse", "Interior")
-    if not interior then return nil end
-    local candidates = {}
-    for _, d in ipairs(interior:GetDescendants()) do
-        if d.Name == "MD_CookGrill" then
-            table.insert(candidates, d)
-        elseif d.Name == "GrillArea" and not d:FindFirstChild("MD_CookGrill", true) then
-            table.insert(candidates, d)
-        end
-    end
-    local best, bestDist
-    for _, c in ipairs(candidates) do
-        local pos = objPos(c)
-        if pos then
-            local dist = (pos - P.COOK_GRILL).Magnitude
-            if not bestDist or dist < bestDist then best, bestDist = c, dist end
-        end
-    end
-    if best then return best, bestDist end
-    local c65 = interior:GetChildren()[65]
-    local ga = c65 and c65:FindFirstChild("GrillArea")
-    if ga then return ga:FindFirstChild("MD_CookGrill") or ga end
-    return nil
+local function fishCycle(castPos, myId)
+	local rod = equipRod(getRod())
+	if not rod then return "norod" end
+
+	BOT.bite, BOT.castTime = nil, os.clock()
+	local ok, castResult = pcall(function() return FishingAction:InvokeServer(token(), "cast", rod, castPos) end)
+	if not ok then BOT.castTime = 0 task.wait(1) return "error" end
+	if castResult == "Cancelled" then BOT.castTime = 0 task.wait(0.6) return "cancel" end
+
+	local appeared = waitFor(function() return BOT.bite ~= nil end, BOT.MinigameTimeout, myId)
+	BOT.castTime = 0
+	if not appeared then return botLive(myId) and "timeout" or "stop" end
+
+	local info = BOT.bite
+	local guid = info.guid or BOT.DefaultGUID
+	local maxStep = info.steps or 6
+	task.wait(BOT.AfterBiteDelay)
+
+	for step = 2, maxStep do
+		if not botLive(myId) then return "stop" end
+		pcall(function() FishingAction:InvokeServer(token(), "reel_step", nil, step) end)
+		task.wait(BOT.StepDelay)
+	end
+	task.wait(BOT.FinishDelay)
+	if not botLive(myId) then return "stop" end
+	pcall(function() return FishingAction:InvokeServer(token(), "finish", nil, true, guid) end)
+	task.wait(0.5)
+	return "ok"
 end
 
-local function prepPrompt(p)
-    pcall(function()
-        p.Enabled = true
-        p.RequiresLineOfSight = false
-        p.HoldDuration = 0
-        if p.MaxActivationDistance < 30 then p.MaxActivationDistance = 30 end
-    end)
+local function waitAlive(myId)
+	while botLive(myId) and not isAlive() do task.wait(1) end
+	return isAlive()
 end
 
-local function findTouchPart(obj)
-    if obj:IsA("BasePart") then return obj end
-    if obj:IsA("Model") then return obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true) end
-    local inner = obj:FindFirstChildWhichIsA("BasePart", true)
-    if inner then return inner end
-    local par = obj.Parent
-    if par and par:IsA("BasePart") then return par end
-    if par and par:IsA("Model") then return par.PrimaryPart or par:FindFirstChildWhichIsA("BasePart", true) end
-    return nil
+local function fishLoop(zone, myId)
+	local pts = waterPoints(zone)
+	local idx, cancels, rounds = 1, 0, 0
+	if BOT.AnchorFish then setAnchor(true) end
+	local result = "stop"
+	while botLive(myId) do
+		if not waitAlive(myId) then break end
+		if bagFull() then result = "full" break end
+		if not hasBait(zone) then result = "nobait" break end
+		BOT.State = "ตกปลา @ " .. zone.name
+		local r = fishCycle(pts[idx], myId)
+		if r == "norod" then result = "norod" break
+		elseif r == "ok" then cancels, rounds = 0, 0
+		elseif r == "cancel" then
+			cancels += 1
+			if cancels >= 2 then
+				cancels = 0
+				idx = idx % #pts + 1
+				if idx == 1 then rounds += 1 end
+				if rounds >= 2 then result = "nowater" break end
+			end
+		end
+	end
+	setAnchor(false)
+	return result
 end
 
-local function interact(obj)
-    if not obj then return false end
-    local handled = false
-    if obj:IsA("ProximityPrompt") then
-        prepPrompt(obj); pcall(fireproximityprompt, obj); handled = true
-    elseif obj:IsA("ClickDetector") then
-        pcall(fireclickdetector, obj); handled = true
-    elseif obj:IsA("RemoteEvent") then
-        for _, a in ipairs({ "Start", "Accept", "Begin", "Open", "Trigger" }) do
-            pcall(function() obj:FireServer(a) end)
-        end
-        pcall(function() obj:FireServer() end)
-        handled = true
-    end
-    for _, d in pairs(obj:GetDescendants()) do
-        if d:IsA("ProximityPrompt") then
-            prepPrompt(d); pcall(fireproximityprompt, d); handled = true
-        elseif d:IsA("ClickDetector") then
-            pcall(fireclickdetector, d); handled = true
-        end
-    end
-    if hasTouchInterest then
-        local tp = findTouchPart(obj)
-        local hrp = getHRP()
-        if tp and hrp then
-            pcall(function() firetouchinterest(hrp, tp, 0) end)
-            task.wait(0.05)
-            pcall(function() firetouchinterest(hrp, tp, 1) end)
-            handled = true
-        end
-    end
-    return handled
+------------------------------------------------------------
+-- ขาย / ธนาคาร / ซื้อเหยื่อ
+------------------------------------------------------------
+local function sellAll()
+	for _ = 1, 3 do
+		pcall(function() ShopAction:InvokeServer(token(), "sell_fish", "ALL") end)
+		task.wait(0.9)
+		if not bagFull() then return true end
+	end
+	return not bagFull()
 end
 
-local function pressShiftOnce()
-    local obj = getShiftObj()
-    if not obj then print("[AutoFish] ❌ ไม่เจอ MD_CookShift"); return false end
-    local prompt = obj:IsA("ProximityPrompt") and obj or obj:FindFirstChildWhichIsA("ProximityPrompt", true)
-    if prompt then
-        pcall(function() prompt.Enabled = true end)
-        pcall(fireproximityprompt, prompt)
-        return true
-    end
-    local cd = obj:IsA("ClickDetector") and obj or obj:FindFirstChildWhichIsA("ClickDetector", true)
-    if cd then pcall(fireclickdetector, cd); return true end
-    local part = obj:IsA("BasePart") and obj or obj.Parent
-    local hrp = getHRP()
-    if hasTouchInterest and part and part:IsA("BasePart") and hrp then
-        pcall(function() firetouchinterest(hrp, part, 0) end)
-        task.wait(0.05)
-        pcall(function() firetouchinterest(hrp, part, 1) end)
-        return true
-    end
-    return false
+-- ถอนเงินตามจำนวนเหยื่อที่จะซื้อ คืนจำนวนที่ซื้อได้จริง
+local function withdrawForBait(key, want)
+	local cost = BAIT[key].cost
+	local need = cost * want
+	local cash = getCash()
+	if cash < need then
+		local amt = math.min(need - cash, getBank())
+		if amt > 0 then
+			BOT.State = "ถอนเงิน " .. fmtMoney(amt)
+			pcall(function() BankAction:InvokeServer(token(), "withdraw", amt) end)
+			local t0 = os.clock()
+			while os.clock() - t0 < 3 and getCash() < cash + amt do task.wait(0.2) end
+		end
+	end
+	return math.min(want, math.floor(getCash() / math.max(cost, 1)))
 end
 
-onAccepted = function()
-    notify("✅ รับงานสำเร็จ", FEEDBACK_ACCEPT, 3)
-    setStatus("✅ " .. FEEDBACK_ACCEPT, Color3.fromRGB(0, 255, 120))
+local function buyBait(key, n, myId)
+	local _, before = baitCounts()
+	local bought = 0
+	while bought < n and botLive(myId) do
+		local q = math.min(BOT.BuyChunk, n - bought)
+		BOT.State = ("ซื้อ %s %d/%d"):format(BAIT[key].name, bought, n)
+		local ok = pcall(function() return ShopAction:InvokeServer(token(), "buy", key, q) end)
+		if not ok then return false, "เรียกซื้อไม่ได้" end
+		bought += q
+		if bought == q then -- ตรวจว่าซื้อผ่านจริงจากจำนวนเหยื่อที่เพิ่มขึ้น
+			local t0, okBuy = os.clock(), false
+			while os.clock() - t0 < 2.5 do
+				local _, now = baitCounts()
+				if now > before then okBuy = true break end
+				task.wait(0.15)
+			end
+			if not okBuy then return false, "ซื้อไม่ผ่าน (เงิน/เลเวล/อยู่ไกลร้าน?)" end
+		end
+		task.wait(0.12)
+	end
+	return true
 end
 
-local function stepAccept()
-    if shiftStarted then return true end
-    setStatus("🚶 ไปจุดรับงาน")
-    tweenWalk(P.COOK_ACCEPT, CFG.SPEED_ACCEPT)
-    task.wait(0.3)
-    setStatus("🔵 กดรับงาน...")
-    pressShiftOnce()
-    local t = 0
-    while running and alive() and not shiftStarted and t < 4 do
-        task.wait(0.1); t = t + 0.1
-    end
-    if not shiftStarted then setStatus("⚠️ server ยังไม่ตอบ จะลองใหม่", Color3.fromRGB(255, 200, 80)) end
-    return shiftStarted
+-- ไม่มีเหยื่อ: ไป ATM ถอนเงิน -> ไปจุดซื้อเหยื่อ -> ซื้อ
+local function restock(zone, myId)
+	local key = ZONE_BAIT[zone.name] or BOT.Bait
+	local cost = BAIT[key].cost
+	if getCash() < cost * BOT.BuyCount and getBank() > 0 then
+		if not goTo(ATM_POS, "ATM", myId) then return false end
+	end
+	local n = withdrawForBait(key, BOT.BuyCount)
+	if n <= 0 then
+		notify("เงินไม่พอซื้อ " .. BAIT[key].name .. " (มือ " .. fmtMoney(getCash()) .. " / ธนาคาร " .. fmtMoney(getBank()) .. ")")
+		return false
+	end
+	if not goTo(BAIT_POS, "จุดซื้อเหยื่อ", myId) then return false end
+	local ok, why = buyBait(key, n, myId)
+	if not ok then notify(why or "ซื้อเหยื่อไม่สำเร็จ") return false end
+	notify(("ซื้อ %s x%d แล้ว"):format(BAIT[key].name, n))
+	return true
 end
 
-local function stepFridge()
-    setStatus("🚶 ไปตู้เย็น")
-    tweenWalk(P.COOK_FRIDGE, CFG.SPEED)
-    task.wait(0.3)
-    setStatus("🧊 หยิบสเต็ก")
-    for _ = 1, 5 do
-        if not running then return end
-        interact(getFridgeObj())
-        task.wait(0.4)
-    end
-    task.wait(0.4)
+------------------------------------------------------------
+-- ลูปหลัก
+------------------------------------------------------------
+local function botMain(myId)
+	local zone = pointByName[BOT.Zone]
+	while botLive(myId) do
+		if not waitAlive(myId) then break end
+
+		-- 1) เต็มกระเป๋า -> ไปขาย
+		if bagFull() then
+			if not goTo(SELL_POS, "จุดขายปลา", myId) then break end
+			BOT.State = "ขายปลา"
+			if not sellAll() then notify("ขายแล้วกระเป๋ายังเต็ม (เช็กว่าอยู่ใกล้จุดขาย)") break end
+			notify("ขายปลาแล้ว")
+		end
+
+		-- 2) ดูเหยื่อ: ไม่มี -> ATM -> ซื้อ
+		if not hasBait(zone) then
+			if not restock(zone, myId) then break end
+		end
+
+		-- 3) มีคันเบ็ดไหม
+		if not getRod() then notify("ไม่มีคันเบ็ดในกระเป๋า") break end
+
+		-- 4) ไปโซนที่เลือก (ที่เดิม) แล้วตกต่อ
+		if not goTo(zone.pos, zone.name, myId) then break end
+		local r = fishLoop(zone, myId)
+		if r == "norod" then notify("ไม่มีคันเบ็ดในกระเป๋า") break end
+		if r == "nowater" then notify("หาจุดโยนเบ็ด (น้ำ) ไม่เจอที่ " .. zone.name) break end
+		if r == "stop" then break end
+		-- full / nobait -> วนไปขั้นตอนต้นลูป
+	end
 end
 
-local function stepGrill()
-    setStatus("🚶 ไปเตาย่าง")
-    tweenWalk(P.COOK_GRILL, CFG.SPEED)
-    task.wait(0.3)
-    local hrp = getHRP()
-    local grill = getGrillObj()
-    setStatus("🔥 วางสเต็กบนเตา")
-    if hrp then
-        for _ = 1, 4 do
-            if not running then return end
-            pcall(function() hrp.CFrame = CFrame.new(P.COOK_GRILL + Vector3.new(0, 0, 1.5)) end)
-            task.wait(0.15)
-            pcall(function() hrp.CFrame = CFrame.new(P.COOK_GRILL + Vector3.new(0, 0, -1.5)) end)
-            task.wait(0.15)
-            if not grill or not grill.Parent then grill = getGrillObj() end
-            interact(grill)
-            task.wait(0.2)
-        end
-    end
-    task.wait(0.5)
+------------------------------------------------------------
+-- ตัวช่วยรัน/หยุด
+------------------------------------------------------------
+local autoToggle
+
+local function runAsync(fn)
+	runId += 1
+	local myId = runId
+	Nav.virtual = {}
+	task.spawn(function()
+		local t0 = os.clock()
+		while busy and os.clock() - t0 < 5 do task.wait(0.1) end
+		if myId ~= runId then return end
+		busy = true
+		local ok, err = pcall(fn, myId)
+		if not ok then
+			warn("[FishBot] error: " .. tostring(err))
+			notify("error: " .. tostring(err))
+		end
+		if myId == runId then
+			clearLine()
+			currentPath = nil
+			BOT.Running = false
+			BOT.State = "ว่าง"
+			if autoToggle then pcall(function() autoToggle:Set(false) end) end
+		end
+		restoreChar()
+		setAnchor(false)
+		busy = false
+	end)
 end
 
-local function stepCook()
-    setStatus("🚶 กลับไปรอหน้าตู้เย็น")
-    tweenWalk(P.COOK_FRIDGE, CFG.SPEED)
-    for i = CFG.WAIT_BEFORE_REMOTE, 1, -1 do
-        if not running then return end
-        setStatus(("⏳ รอหน้าตู้เย็น %d วิ ก่อน Finish"):format(i), Color3.fromRGB(255, 200, 80))
-        task.wait(1)
-    end
-    setStatus("🔥 Finish")
-    pcall(function() if CookRemote then CookRemote:FireServer("Finish") end end)
-    task.wait(0.2)
-    for _, a in ipairs({ "finish_grilling_2", "Finish", "finish" }) do
-        pcall(function() if CookRemote then CookRemote:FireServer(a) end end)
-    end
-    task.wait(0.3)
-    pcall(function()
-        if firesignal and CookRemote then firesignal(CookRemote.OnClientEvent, "Finished", "Perfect!", 160, 26) end
-        if firesignal and CashFX then firesignal(CashFX.OnClientEvent, "Pickup", 160) end
-    end)
-    task.wait(CFG.AFTER_FINISH_WAIT)
+local function startBot()
+	if BOT.Running then return end
+	BOT.Running = true
+	runAsync(botMain)
+end
+local function stopBot()
+	BOT.Running = false
+	BOT.State = "ว่าง"
+	runId += 1
+	clearLine()
+	currentPath = nil
+	restoreChar()
+	setAnchor(false)
 end
 
-local function cookOnce()
-    if not shiftStarted then
-        if not stepAccept() then task.wait(1); return end
-    end
-    if not running then return end
-    stepFridge(); if not running then return end
-    stepGrill();  if not running then return end
-    stepCook()
-end
+------------------------------------------------------------
+-- UI (WindUI)
+------------------------------------------------------------
+local Window = WindUI:CreateWindow({
+	Title = "Fishing Bot",
+	Icon = "fish",
+	Author = "ตกปลา · ขาย · ATM · ซื้อเหยื่อ",
+	Folder = "FishBotUI",
+	Size = UDim2.fromOffset(580, 470),
+	Theme = "Dark",
+})
 
---=====================================================================
---  ATM / SHOP / SELL
---=====================================================================
-local function goATM()
-    setStatus("🏦 ไปตู้ ATM")
-    tweenWalk(P.ATM, CFG.SPEED)
-    task.wait(0.4)
-end
+local TabFarm = Window:Tab({ Title = "ออโต้ฟาร์ม", Icon = "fish" })
+local TabMove = Window:Tab({ Title = "การเคลื่อนที่", Icon = "navigation" })
+local TabCar  = Window:Tab({ Title = "รถ", Icon = "car" })
+local TabMan  = Window:Tab({ Title = "แมนนวล", Icon = "wrench" })
 
-local function atmDeposit(amount)
-    amount = math.floor(amount)
-    if amount <= 0 then return end
-    setStatus("🏦 ฝากเงิน $" .. amount, Color3.fromRGB(150, 200, 245))
-    pcall(function() ATMRemote:FireServer("Deposit", amount) end)
-    task.wait(0.9)
-end
+-- ===== ออโต้ฟาร์ม =====
+local statusPara = TabFarm:Paragraph({ Title = "สถานะ", Desc = "กำลังโหลด..." })
 
-local function atmWithdraw(amount)
-    amount = math.floor(amount)
-    if amount <= 0 then return end
-    setStatus("🏦 ถอนเงิน $" .. amount, Color3.fromRGB(150, 200, 245))
-    pcall(function() ATMRemote:FireServer("Withdraw", amount) end)
-    task.wait(0.9)
-end
+TabFarm:Dropdown({
+	Title = "โซนตกปลา",
+	Values = ZONE_NAMES,
+	Value = BOT.Zone,
+	Callback = function(v)
+		v = pick(v)
+		if pointByName[v] and pointByName[v].kind == "zone" then BOT.Zone = v end
+	end,
+})
+TabFarm:Dropdown({
+	Title = "วิธีเคลื่อนที่",
+	Values = MODE_ORDER,
+	Value = MODE_ORDER[1],
+	Callback = function(v)
+		v = pick(v)
+		if MODE_KEY[v] then BOT.Move = MODE_KEY[v] end
+	end,
+})
+TabFarm:Dropdown({
+	Title = "เหยื่อที่จะซื้อ (โซนลึกใช้เหยื่อประจำโซนอัตโนมัติ)",
+	Values = BAIT_LABEL,
+	Value = BAIT_LABEL[1],
+	Callback = function(v)
+		v = pick(v)
+		if BAIT_BY_LABEL[v] then BOT.Bait = BAIT_BY_LABEL[v] end
+	end,
+})
+TabFarm:Slider({
+	Title = "จำนวนเหยื่อที่ซื้อต่อรอบ",
+	Step = 1,
+	Value = { Min = 1, Max = 300, Default = BOT.BuyCount },
+	Callback = function(v) BOT.BuyCount = math.floor(tonumber(v) or BOT.BuyCount) end,
+})
+TabFarm:Slider({
+	Title = "ซื้อครั้งละกี่อัน (1 = ซื้อทีละอัน)",
+	Step = 1,
+	Value = { Min = 1, Max = 20, Default = BOT.BuyChunk },
+	Callback = function(v) BOT.BuyChunk = math.max(1, math.floor(tonumber(v) or 1)) end,
+})
+TabFarm:Slider({
+	Title = "กระเป๋าเต็มเมื่อใช้ครบกี่ช่อง",
+	Step = 1,
+	Value = { Min = 1, Max = 60, Default = BOT.BagFull },
+	Callback = function(v) BOT.BagFull = math.floor(tonumber(v) or BOT.BagFull) end,
+})
+TabFarm:Toggle({
+	Title = "ล็อกตัวละครตอนตกปลา (Anchor)",
+	Value = BOT.AnchorFish,
+	Callback = function(s) BOT.AnchorFish = s end,
+})
+autoToggle = TabFarm:Toggle({
+	Title = "เปิดออโต้ฟาร์ม",
+	Value = false,
+	Callback = function(s)
+		if s then startBot() else stopBot() end
+	end,
+})
 
-local function depositTrip()
-    goATM()
-    atmDeposit(getCash())
-end
+-- ===== การเคลื่อนที่ =====
+TabMove:Slider({
+	Title = "ความเร็วรถ",
+	Step = 1,
+	Value = { Min = 10, Max = 200, Default = CONFIG.Speed },
+	Callback = function(v) CONFIG.Speed = tonumber(v) or CONFIG.Speed end,
+})
+TabMove:Slider({
+	Title = "ความเร็วเดินเท้า (หลบสิ่งกีดขวาง)",
+	Step = 1,
+	Value = { Min = 5, Max = 100, Default = CONFIG.WalkSpeed },
+	Callback = function(v) CONFIG.WalkSpeed = tonumber(v) or CONFIG.WalkSpeed end,
+})
+TabMove:Slider({
+	Title = "ความเร็ว Tween ตรง",
+	Step = 1,
+	Value = { Min = 5, Max = 200, Default = BOT.TweenSpeed },
+	Callback = function(v) BOT.TweenSpeed = tonumber(v) or BOT.TweenSpeed end,
+})
+TabMove:Slider({
+	Title = "ความเร็ว Fast Walk (เดินปกติ)",
+	Step = 1,
+	Value = { Min = 16, Max = 150, Default = BOT.FastSpeed },
+	Callback = function(v) BOT.FastSpeed = tonumber(v) or BOT.FastSpeed end,
+})
+TabMove:Toggle({
+	Title = "เปิด Fast Walk ตลอด (ตอนคุณเดินเอง)",
+	Value = false,
+	Callback = function(s)
+		BOT.FastOn = s
+		setFast(s)
+	end,
+})
+TabMove:Slider({
+	Title = "ระยะเผื่อหลบสิ่งกีดขวาง (มีผลทริปถัดไป)",
+	Step = 0.1,
+	Value = { Min = 0.2, Max = 3, Default = CONFIG.Clearance },
+	Callback = function(v) CONFIG.Clearance = tonumber(v) or CONFIG.Clearance end,
+})
+TabMove:Toggle({
+	Title = "ตอนเดิน: ทะลุประตูบ้านได้",
+	Value = CONFIG.ThroughDoors,
+	Callback = function(s) CONFIG.ThroughDoors = s end,
+})
+TabMove:Toggle({
+	Title = "แสดงเส้นนำทาง",
+	Value = showLine,
+	Callback = function(s)
+		showLine = s
+		if not s then
+			clearLine()
+		elseif currentPath and currentTarget and (busy or BOT.Running) then
+			drawLine(currentPath, currentTarget)
+		end
+	end,
+})
 
-local function goShop()
-    setStatus("🛒 ไปร้านซื้อของตกปลา")
-    tweenWalk(P.SHOP, CFG.SPEED)
-    task.wait(0.4)
-end
+-- ===== รถ =====
+local carDropdown = TabCar:Dropdown({
+	Title = "เลือกรถ (รถในตัวคุณ)",
+	Values = ownedCars(),
+	Value = CAR_ID,
+	Callback = function(v)
+		v = pick(v)
+		if v then setCar(v) end
+	end,
+})
+TabCar:Button({
+	Title = "รีเฟรชรายการรถ",
+	Callback = function()
+		pcall(function() carDropdown:Refresh(ownedCars()) end)
+		notify("รถปัจจุบัน: " .. CAR_ID)
+	end,
+})
+TabCar:Button({
+	Title = "สปอนรถที่เลือก",
+	Callback = function()
+		task.spawn(function()
+			notify(spawnCar() and ("สปอนรถ " .. CAR_NAME .. " แล้ว") or "สปอนรถไม่สำเร็จ")
+		end)
+	end,
+})
+TabCar:Button({
+	Title = "ขึ้นรถ",
+	Callback = function()
+		task.spawn(function()
+			notify(carReady() and "ขึ้นรถแล้ว" or "ขึ้นรถไม่สำเร็จ")
+		end)
+	end,
+})
+TabCar:Button({
+	Title = "ลงรถ",
+	Callback = function() task.spawn(exitSeat) end,
+})
 
-local function stayAtShop()
-    for i = CFG.SHOP_WAIT, 1, -1 do
-        if not (running or manualTest) or not alive() then return end
-        setStatus(("🛒 ยืนรอที่ร้าน %d วิ ก่อนซื้อ..."):format(i), Color3.fromRGB(255, 200, 80))
-        task.wait(1)
-    end
-end
+-- ===== แมนนวล =====
+local manualName = POINTS[1].name
+TabMan:Dropdown({
+	Title = "ไปยังจุด (ใช้วิธีเคลื่อนที่ที่เลือก)",
+	Values = pointNames,
+	Value = manualName,
+	Callback = function(v)
+		v = pick(v)
+		if pointByName[v] then manualName = v end
+	end,
+})
+TabMan:Button({
+	Title = "ไปจุดที่เลือก",
+	Callback = function()
+		local p = pointByName[manualName]
+		if not p then return end
+		if BOT.Running then
+			stopBot()
+			if autoToggle then pcall(function() autoToggle:Set(false) end) end
+		end
+		runAsync(function(myId)
+			if goTo(p.pos, p.name, myId) then notify("ถึง " .. p.name .. " แล้ว") end
+		end)
+	end,
+})
+TabMan:Button({
+	Title = "หยุดทุกอย่าง",
+	Callback = function()
+		stopBot()
+		if autoToggle then pcall(function() autoToggle:Set(false) end) end
+		notify("หยุดแล้ว")
+	end,
+})
+TabMan:Button({
+	Title = "ขายปลาทั้งหมดตอนนี้ (ต้องอยู่ใกล้จุดขาย)",
+	Callback = function()
+		task.spawn(function() notify(sellAll() and "ขายแล้ว" or "ขายไม่สำเร็จ") end)
+	end,
+})
+TabMan:Button({
+	Title = "ถอนเงิน + ซื้อเหยื่อตอนนี้ (ต้องอยู่ใกล้ ATM/ร้าน)",
+	Callback = function()
+		runAsync(function(myId)
+			BOT.Running = true
+			local key = BOT.Bait
+			local n = withdrawForBait(key, BOT.BuyCount)
+			if n <= 0 then notify("เงินไม่พอ") BOT.Running = false return end
+			local ok, why = buyBait(key, n, myId)
+			notify(ok and ("ซื้อ " .. BAIT[key].name .. " x" .. n) or (why or "ซื้อไม่สำเร็จ"))
+			BOT.Running = false
+		end)
+	end,
+})
 
-local function equipRod()
-    if heldRod() then return true end
-    local char = player.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    local tool = findTool(function(t) return t.Name == CFG.ROD_ID end)
-    if not tool or not char or not hum then return false end
-    setStatus("🎣 ถือเบ็ด")
-    -- 1) หยิบเบ็ดเข้ามือ
-    if tool.Parent ~= char then
-        pcall(function() hum:EquipTool(tool) end)
-        task.wait(0.4)
-    end
-    -- 2) ใส่ช่องเบ็ด
-    pcall(function() RentalRemote:FireServer("EquipFarm", char:FindFirstChild(CFG.ROD_ID) or tool) end)
-    task.wait(0.4)
-    -- 3) ถ้ายังไม่ได้ถือ เลือกช่อง 2 (ไม่ยิงถ้าถืออยู่แล้ว กันสลับเก็บ)
-    if not heldRod() then
-        pcall(function() ItemsEvent:FireServer("SelectSlot", CFG.ROD_SLOT) end)
-        task.wait(0.5)
-    end
-    return heldRod()
-end
+pcall(function() Window:SelectTab(1) end)
 
-local rodFailStreak = 0
-local function ensureRodHeld()
-    for _ = 1, 3 do
-        if heldRod() then rodFailStreak = 0; return true end
-        equipRod()
-        if heldRod() then rodFailStreak = 0; return true end
-        task.wait(0.5)
-    end
-    rodFailStreak = rodFailStreak + 1
-    return false
-end
-
-local function tryBuyRod()
-    for attempt = 1, 4 do
-        if not (running or manualTest) or not alive() then return false end
-        local before = getCash()
-        setStatus(("🛒 ซื้อเบ็ด (ครั้งที่ %d/4)"):format(attempt))
-        pcall(function() RentalRemote:FireServer("BuyFishing", CFG.ROD_ID) end)
-        task.wait(1.5)
-        -- สำเร็จถ้าเจอเบ็ดในตัว หรือเงินสดลดลงเยอะ (ราคาเบ็ด)
-        if hasRod() or getCash() <= before - 1000 then return true end
-        -- ยังไม่ผ่าน: ยืนที่เดิมต่ออีกหน่อย (ห้ามขยับ เดี๋ยวเวลายืนรอรีเซ็ต) แล้วลองใหม่
-        setStatus("⏳ server ให้รอที่ร้านเพิ่ม...", Color3.fromRGB(255, 200, 80))
-        task.wait(3)
-    end
-    return false
-end
-
-local function buyRodAndBait()
-    -- 1) เตรียมเงิน: ถ้าเงินสดยังไม่ถึงเป้า ไป ATM ฝากเงินสด แล้วถอนตามเป้า
-    if getCash() < CFG.TARGET_MONEY then
-        goATM()
-        local cash = getCash()
-        if cash > 0 then atmDeposit(cash) end
-        if getBank() < CFG.TARGET_MONEY then
-            setStatus("⚠️ เงินในธนาคารไม่ถึง " .. CFG.TARGET_MONEY, Color3.fromRGB(255, 180, 100))
-            task.wait(2)
-            return
-        end
-        atmWithdraw(CFG.TARGET_MONEY)
-    end
-
-    -- 2) ซื้อเบ็ด (ลองซ้ำได้ ไม่ยุ่งกับเหยื่อ)
-    goShop()
-    stayAtShop() -- server ต้องการให้ยืนที่ร้านสักพักก่อนซื้อ
-    if not hasRod() then
-        if not tryBuyRod() then
-            setStatus("⚠️ ซื้อเบ็ดไม่สำเร็จ ดู Console (F9) แล้วลองใหม่", Color3.fromRGB(255, 180, 100))
-            task.wait(2)
-            return
-        end
-    end
-    rodOwned = true
-    notify("✅ ได้เบ็ดแล้ว", "ตรวจเหยื่อและเริ่มฟามเลเวล", 3)
-
-    -- 3) ซื้อเหยื่อเฉพาะที่ขาด (ถ้ามีครบ/เกิน ไม่ซื้อ)
-    local have = getBaitCount()
-    local want = CFG.BAIT_COUNT - have
-    if want > 0 then
-        local canBuy = math.min(want, math.floor(getCash() / CFG.BAIT_PRICE))
-        if canBuy > 0 then
-            setStatus(("🛒 ซื้อเหยื่อ %d อัน (มี %d)"):format(canBuy, have))
-            pcall(function() RentalRemote:FireServer("BuyFishing", CFG.BAIT_ID, canBuy) end)
-            task.wait(1.5)
-        end
-    else
-        setStatus(("🪱 มีเหยื่อ %d อัน พอแล้ว ไม่ซื้อเพิ่ม"):format(have))
-    end
-
-    needSell = true
-    -- ยังไม่ถือเบ็ดตรงนี้ (เกมจะเก็บเบ็ดเอง) ไปถือตอนถึงจุดตกปลา
-end
-
-local function sellFish()
-    setStatus("🐟 ไปขายปลา")
-    tweenWalk(P.SELL, CFG.SPEED)
-    task.wait(0.4)
-    for i = CFG.SELL_WAIT, 1, -1 do
-        if not running or not alive() then return false end
-        setStatus(("🐟 ยืนรอที่จุดขาย %d วิ ก่อนขาย..."):format(i), Color3.fromRGB(255, 200, 80))
-        task.wait(1)
-    end
-    setStatus("🐟 ขายปลาทั้งหมด")
-    pcall(function() FishingRemote:FireServer("SellAll") end)
-    task.wait(1.5)
-    return true
-end
-
-local function baitAffordable()
-    local missing = CFG.BAIT_COUNT - getBaitCount()
-    return math.min(missing, math.floor(totalMoney() / CFG.BAIT_PRICE))
-end
-
-local function buyBait(n)
-    -- มีเหยื่อครบ/เกินแล้ว ไม่ต้องซื้อ
-    if getBaitCount() >= CFG.BAIT_COUNT then
-        setStatus("🪱 เหยื่อพอแล้ว ไม่ซื้อเพิ่ม")
-        needSell = true
-        return
-    end
-    goATM()
-    local need = n * CFG.BAIT_PRICE
-    local cash = getCash()
-    if cash > need then
-        atmDeposit(cash - need)          -- เหลือไว้ซื้อเหยื่อ ที่เหลือฝาก
-    elseif cash < need then
-        atmWithdraw(need - cash)         -- เงินสดไม่พอ ถอนเพิ่ม
-    end
-    goShop()
-    stayAtShop()
-    setStatus("🛒 ซื้อเหยื่อ " .. n .. " อัน")
-    pcall(function() RentalRemote:FireServer("BuyFishing", CFG.BAIT_ID, n) end)
-    task.wait(1.5)
-
-    if getBaitCount() <= 0 then
-        baitFailCount = baitFailCount + 1
-        warn("[AutoFish] ซื้อเหยื่อแล้วแต่นับเหยื่อไม่เจอ (" .. baitFailCount .. ")")
-        if baitFailCount >= 2 then
-            running = false
-            notify("⚠️ หยุดเพื่อความปลอดภัย", "นับเหยื่อในตัวไม่เจอ ใช้ Debug > Print Inventory ดูชื่อเหยื่อ แล้วแก้ BAIT_MATCH", 8)
-            setStatus("⛔ นับเหยื่อไม่เจอ หยุดทำงาน", Color3.fromRGB(255, 100, 100))
-        end
-    else
-        baitFailCount = 0
-    end
-    needSell = true
-end
-
---=====================================================================
---  FISHING
---=====================================================================
-local function getServerTime()
-    local ok, t = pcall(function() return workspace:GetServerTimeNow() end)
-    if ok and typeof(t) == "number" then return t end
-    return tick()
-end
-
-local function computeReelTime(data, minDelay)
-    minDelay = minDelay or 0.15
-    local now = getServerTime()
-    local n = math.ceil((now + minDelay - data.start) / data.period - data.center)
-    if n < 0 then n = 0 end
-    return data.start + (data.center + n) * data.period
-end
-
-local function fishRound(zone)
-    local required, reelsSent = nil, 0
-    local lastActivity = tick()
-    local active = true
-    local startT = tick()
-
-    local conn = FishingRemote.OnClientEvent:Connect(function(...)
-        if not running or not active then return end
-        local args = { ... }
-        local ev = args[1]
-        if ev == "Bite" then
-            local data = args[2]
-            if type(data) ~= "table" then return end
-            required = data.required
-            lastActivity = tick()
-            setStatus(string.format("🎣 Bite! รอบ %s/%s", tostring(data.round), tostring(required)), Color3.fromRGB(255, 220, 100))
-            local targetTime = computeReelTime(data, 0.15)
-            task.spawn(function()
-                local waitSec = targetTime - getServerTime()
-                if waitSec > 0 then task.wait(waitSec) end
-                if not (running and active) then return end
-                FishingRemote:FireServer("Reel", { at = getServerTime(), round = data.round })
-                reelsSent = reelsSent + 1
-                setStatus(string.format("🎣 ส่ง Reel (%d/%d)", reelsSent, required or 0), Color3.fromRGB(120, 220, 120))
-            end)
-        elseif ev == "Wait" then
-            lastActivity = tick()
-        end
-    end)
-
-    setStatus("🎣 เหวี่ยงเบ็ด (" .. zone.name .. ")", Color3.fromRGB(255, 220, 100))
-    FishingRemote:FireServer("Cast", zone.cast)
-
-    local success = false
-    local lostAt = nil
-    while running and alive() and active do
-        task.wait(0.25)
-        if not heldRod() then
-            lostAt = lostAt or tick()
-            if tick() - lostAt > 2 then break end
-        else
-            lostAt = nil
-        end
-        if required and reelsSent >= required then
-            task.wait(0.6)
-            success = true
-            break
-        end
-        if tick() - lastActivity > 12 then break end
-    end
-    active = false
-    conn:Disconnect()
-
-    if success then
-        catchCount = catchCount + 1
-        setStatus(string.format("🐟 ได้ปลา! (%d) ใช้เวลา %.1fs", catchCount, tick() - startT), Color3.fromRGB(120, 255, 120))
-    else
-        setStatus("⌛ หมดเวลา ลองเหวี่ยงใหม่", Color3.fromRGB(255, 180, 100))
-    end
-    task.wait(1)
-    return success
-end
-
---=====================================================================
---  MAIN LOGIC
---=====================================================================
-local function step()
-    -- ---------- เฟส A: ยังไม่มีเบ็ด -> ฟามเงินให้ครบ ----------
-    if not rodOwned then
-        if hasRod() then
-            rodOwned = true
-        elseif totalMoney() < CFG.TARGET_MONEY then
-            setStatus(string.format("🍳 ฟามเงิน %d / %d", totalMoney(), CFG.TARGET_MONEY))
-            cookOnce()
-            if running and getCash() >= CFG.DEPOSIT_AT and totalMoney() < CFG.TARGET_MONEY then
-                depositTrip()
-            end
-            return
-        else
-            buyRodAndBait()
-            return
-        end
-    end
-
-    -- ---------- เฟส B: มีเบ็ดแล้ว ----------
-    if getBaitCount() <= 0 then
-        if needSell then
-            if sellFish() then needSell = false else return end
-        end
-        local n = baitAffordable()
-        if n < 1 then
-            setStatus("🍳 เงินไม่พอซื้อเหยื่อ ไปฟามเงิน")
-            cookOnce()
-            return
-        end
-        buyBait(n)
-        return
-    end
-
-    local zone = pickZone(getFishLevel())
-    local hrp = getHRP()
-    if not hrp then task.wait(1); return end
-    if (hrp.Position - zone.stand).Magnitude > 25 then
-        setStatus("🚶 ไป " .. zone.name)
-        tweenWalk(zone.stand, CFG.SPEED)
-        task.wait(0.4)
-    end
-    -- ถือเบ็ดตอนถึงจุดตกปลา และเช็กว่าถืออยู่ก่อนโยนทุกครั้ง
-    if not ensureRodHeld() and rodFailStreak < 3 then
-        setStatus("⚠️ ถือเบ็ดไม่สำเร็จ ลองใหม่", Color3.fromRGB(255, 180, 100))
-        task.wait(2)
-        return
-    end
-    fishRound(zone)
-end
-
-local function mainLoop()
-    while running and alive() do
-        local ok, err = pcall(step)
-        if not ok then
-            warn("[AutoFish] Error:", err)
-            task.wait(1)
-        end
-        task.wait(0.1)
-    end
-end
-
---=====================================================================
---  ANTI-SIT (กันนั่ง / กันติดเก้าอี้)
---=====================================================================
-local antiSitEnabled = true
-local lastSitWarn = 0
-
-local function isSeat(p)
-    return p and (p:IsA("Seat") or p:IsA("VehicleSeat"))
-end
-
-local function sitWarn()
-    if tick() - lastSitWarn < 3 then return end
-    lastSitWarn = tick()
-    notify("🚫 กันนั่ง", "เซิร์ฟเวอร์นี้ไม่อนุญาตให้นั่งเก้าอี้", 2)
-end
-
-local function forceStand(character, humanoid)
-    local seat = humanoid.SeatPart
-    if seat then
-        for _, v in ipairs(seat:GetChildren()) do
-            if v:IsA("Weld") or v:IsA("Motor6D") or v:IsA("WeldConstraint") then
-                if v.Name == "SeatWeld" or v:IsA("Weld") then pcall(function() v:Destroy() end) end
-            end
-        end
-    end
-    for _, v in ipairs(character:GetChildren()) do
-        if v:IsA("Weld") or v:IsA("Motor6D") then
-            if isSeat(v.Part0) or isSeat(v.Part1) then pcall(function() v:Destroy() end) end
-        end
-    end
-    humanoid.Sit = false
-    humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
-end
-
-local function setupAntiSit(character)
-    local humanoid = character:WaitForChild("Humanoid", 10)
-    if not humanoid then return end
-
-    character.ChildAdded:Connect(function(child)
-        if not antiSitEnabled or not alive() then return end
-        if child:IsA("Weld") or child:IsA("Motor6D") then
-            task.spawn(function()
-                task.wait()
-                if isSeat(child.Part0) or isSeat(child.Part1) then
-                    pcall(function() child:Destroy() end)
-                    humanoid.Sit = false
-                    sitWarn()
-                end
-            end)
-        end
-    end)
-
-    humanoid.StateChanged:Connect(function(_, newState)
-        if not antiSitEnabled or not alive() then return end
-        if newState == Enum.HumanoidStateType.Seated then
-            forceStand(character, humanoid)
-            sitWarn()
-        end
-    end)
-
-    task.spawn(function()
-        while alive() and character and character.Parent and humanoid and humanoid.Parent do
-            if antiSitEnabled and (humanoid.Sit or humanoid.SeatPart) then
-                forceStand(character, humanoid)
-                sitWarn()
-            end
-            task.wait(0.1)
-        end
-    end)
-end
-
-if player.Character then task.spawn(setupAntiSit, player.Character) end
-
-player.CharacterAdded:Connect(function(newChar)
-    if activeBeam and activeBeam.Parent then activeBeam:Destroy() end
-    if activeTween then pcall(function() activeTween:Cancel() end) end
-    shiftStarted = false
-    lastEquipTry = 0
-    if alive() then task.spawn(setupAntiSit, newChar) end
-end)
-
---=====================================================================
---  STATUS BAR
---=====================================================================
-local statusGui = Instance.new("ScreenGui")
-statusGui.Name = "AutoFishStatus"
-statusGui.ResetOnSpawn = false
-statusGui.IgnoreGuiInset = true
-statusGui.Parent = player:WaitForChild("PlayerGui")
-
-local statusFrame = Instance.new("Frame")
-statusFrame.Size = UDim2.new(0, 460, 0, 50)
-statusFrame.Position = UDim2.new(0.5, -230, 0, 12)
-statusFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
-statusFrame.BackgroundTransparency = 0.2
-statusFrame.BorderSizePixel = 0
-statusFrame.Visible = false
-statusFrame.Parent = statusGui
-Instance.new("UICorner", statusFrame).CornerRadius = UDim.new(0, 8)
-
-local statusText = Instance.new("TextLabel")
-statusText.Size = UDim2.new(1, -20, 0, 26)
-statusText.Position = UDim2.new(0, 10, 0, 2)
-statusText.BackgroundTransparency = 1
-statusText.TextColor3 = Color3.fromRGB(200, 200, 200)
-statusText.Font = Enum.Font.GothamBold
-statusText.TextSize = 14
-statusText.TextXAlignment = Enum.TextXAlignment.Left
-statusText.Parent = statusFrame
-
-local infoText = Instance.new("TextLabel")
-infoText.Size = UDim2.new(1, -20, 0, 20)
-infoText.Position = UDim2.new(0, 10, 0, 28)
-infoText.BackgroundTransparency = 1
-infoText.TextColor3 = Color3.fromRGB(140, 180, 220)
-infoText.Font = Enum.Font.Gotham
-infoText.TextSize = 12
-infoText.TextXAlignment = Enum.TextXAlignment.Left
-infoText.Parent = statusFrame
-
-statusSetter = function(text, color)
-    statusFrame.Visible = true
-    statusText.Text = text
-    statusText.TextColor3 = color
-end
-
+-- อัปเดตสถานะทุก 1 วินาที
+local uiAlive = true
 task.spawn(function()
-    while alive() do
-        infoText.Text = string.format("💵 $%d   🏦 $%d   🎣 Lv %d   🪱 เหยื่อ %d   🐟 %d",
-            getCash(), getBank(), getFishLevel(), getBaitCount(), catchCount)
-        task.wait(1)
-    end
+	while uiAlive do
+		local u, l = bagInfo()
+		local _, baits = baitCounts()
+		local txt = ("%s\nกระเป๋า: %d/%s (เต็มที่ %d) | เหยื่อ: %d\nเงินมือ: %s | ธนาคาร: %s"):format(
+			BOT.State, u, l > 0 and tostring(l) or "?", BOT.BagFull, baits, fmtMoney(getCash()), fmtMoney(getBank()))
+		pcall(function() statusPara:SetDesc(txt) end)
+		task.wait(1)
+	end
 end)
 
---=====================================================================
---  UI (WindUI)
---=====================================================================
-Window = WindUI:CreateWindow({
-    Title = "Auto Fish Level",
-    Author = "Assistant",
-    Icon = "rbxassetid://11743494330",
-    Folder = "AutoFishLevel",
-    Size = UDim2.fromOffset(540, 520),
-    Theme = "Dark",
-    Transparent = true,
-})
-env.AF_WINDOW = Window
+genv.__AutoDriveUI = {
+	Destroy = function()
+		uiAlive = false
+		stopBot()
+		setFast(false)
+		if BOT.evConn then BOT.evConn:Disconnect() BOT.evConn = nil end
+		pcall(function() Window:Destroy() end)
+	end,
+}
 
-local MainTab     = Window:Tab({ Title = "Main",     Icon = "fish" })
-local SettingsTab = Window:Tab({ Title = "Settings", Icon = "settings" })
-local DebugTab    = Window:Tab({ Title = "Debug",    Icon = "bug" })
-
-MainTab:Section({ Title = "Auto" })
-MainTab:Toggle({
-    Title = "Auto Farm ทั้งระบบ",
-    Description = "ฟามสเต็ก → ฝาก/ถอน → ซื้อเบ็ด+เหยื่อ → ตกปลาตามเลเวล → เหยื่อหมดไปขาย/ซื้อใหม่",
-    Value = false,
-    Callback = function(state)
-        running = state
-        if state then
-            statusFrame.Visible = true
-            if not loopActive then
-                loopActive = true
-                task.spawn(function() pcall(mainLoop); loopActive = false end)
-            end
-        else
-            if activeTween then pcall(function() activeTween:Cancel() end) end
-            if activeBeam and activeBeam.Parent then activeBeam:Destroy() end
-            setStatus("⏹ หยุดทำงาน", Color3.fromRGB(200, 100, 100))
-        end
-    end,
-})
-
-MainTab:Toggle({
-    Title = "กันนั่ง (Anti-Sit)",
-    Description = "ลบตัวเชื่อมเก้าอี้ทันที ไม่ให้ตัวละครติดเก้าอี้",
-    Value = true,
-    Callback = function(state) antiSitEnabled = state end,
-})
-
-MainTab:Section({ Title = "ลำดับโซนตกปลา" })
-MainTab:Paragraph({ Title = "🎣 โซน 1", Desc = "เลเวล 1-9  → ยืน 106.90, 243.49, -793.63" })
-MainTab:Paragraph({ Title = "🎣 โซน 2", Desc = "เลเวล 10-24 → ยืน 451.18, 216.17, -891.34" })
-MainTab:Paragraph({ Title = "🎣 โซน 3", Desc = "เลเวล 25+   → ยืน -431.80, 233.95, 849.43" })
-
-SettingsTab:Section({ Title = "เงิน / เหยื่อ" })
-SettingsTab:Slider({
-    Title = "จำนวนเหยื่อที่ซื้อต่อรอบ",
-    Description = "ถ้าเงินไม่พอ จะซื้อเท่าที่จ่ายไหว (คำนวณจากราคาเหยื่อ)",
-    Value = { Min = 1, Max = 40, Default = CFG.BAIT_COUNT },
-    Step = 1,
-    Callback = function(v) CFG.BAIT_COUNT = math.floor(v) end,
-})
-SettingsTab:Slider({
-    Title = "ราคาเหยื่อต่ออัน",
-    Value = { Min = 1, Max = 300, Default = CFG.BAIT_PRICE },
-    Step = 1,
-    Callback = function(v) CFG.BAIT_PRICE = math.floor(v) end,
-})
-SettingsTab:Slider({
-    Title = "เงินเป้าหมายซื้อเบ็ด",
-    Value = { Min = 1000, Max = 20000, Default = CFG.TARGET_MONEY },
-    Step = 100,
-    Callback = function(v) CFG.TARGET_MONEY = math.floor(v) end,
-})
-SettingsTab:Slider({
-    Title = "เงินสดเท่าไหร่ถึงไปฝาก (ตอนฟาม)",
-    Value = { Min = 100, Max = 3000, Default = CFG.DEPOSIT_AT },
-    Step = 50,
-    Callback = function(v) CFG.DEPOSIT_AT = math.floor(v) end,
-})
-
-SettingsTab:Slider({
-    Title = "ยืนรอที่ร้านก่อนซื้อ (วินาที)",
-    Description = "ถ้ายังขึ้น Please stay at the shop briefly ให้เพิ่มค่านี้",
-    Value = { Min = 1, Max = 12, Default = CFG.SHOP_WAIT },
-    Step = 1,
-    Callback = function(v) CFG.SHOP_WAIT = math.floor(v) end,
-})
-
-SettingsTab:Slider({
-    Title = "ยืนรอที่จุดขายปลาก่อนขาย (วินาที)",
-    Value = { Min = 0, Max = 12, Default = CFG.SELL_WAIT },
-    Step = 1,
-    Callback = function(v) CFG.SELL_WAIT = math.floor(v) end,
-})
-
-SettingsTab:Section({ Title = "ความเร็ว" })
-SettingsTab:Slider({
-    Title = "ความเร็วเดิน",
-    Value = { Min = 50, Max = 300, Default = CFG.SPEED },
-    Step = 10,
-    Callback = function(v) CFG.SPEED = math.floor(v) end,
-})
-
-SettingsTab:Section({ Title = "ฟามสเต็ก" })
-SettingsTab:Slider({
-    Title = "รอกี่วิก่อน Finish",
-    Value = { Min = 3, Max = 30, Default = CFG.WAIT_BEFORE_REMOTE },
-    Step = 1,
-    Callback = function(v) CFG.WAIT_BEFORE_REMOTE = math.floor(v) end,
-})
-SettingsTab:Slider({
-    Title = "รอหลัง Finish กี่วิ",
-    Value = { Min = 0, Max = 8, Default = CFG.AFTER_FINISH_WAIT },
-    Step = 1,
-    Callback = function(v) CFG.AFTER_FINISH_WAIT = math.floor(v) end,
-})
-
-DebugTab:Section({ Title = "Debug" })
-DebugTab:Button({
-    Title = "📦 Print Inventory (ชื่อของฟาร์ม)",
-    Callback = function()
-        print("========== INVENTORY ==========")
-        for _, container in ipairs({ player:FindFirstChildOfClass("Backpack"), player.Character }) do
-            if container then
-                for _, t in ipairs(container:GetChildren()) do
-                    if t:IsA("Tool") then
-                        print(t.Name, "| FarmItem:", t:GetAttribute("MD_FarmItem"), "| Stack:", t:GetAttribute("MD_StackCount"))
-                    end
-                end
-            end
-        end
-        print("bait count =", getBaitCount(), "| has rod =", hasRod())
-        print("===============================")
-        notify("Inventory", "ดูใน Console (F9)", 3)
-    end,
-})
-DebugTab:Button({
-    Title = "📊 Print Stats",
-    Callback = function()
-        print(("Cash=%d Bank=%d FishLv=%d Bait=%d"):format(getCash(), getBank(), getFishLevel(), getBaitCount()))
-    end,
-})
-DebugTab:Button({ Title = "🐟 ขายปลาทั้งหมด (ทดสอบ)", Callback = function() pcall(function() FishingRemote:FireServer("SellAll") end) end })
-DebugTab:Button({ Title = "🛒 ซื้อเบ็ด (ทดสอบ)", Callback = function() task.spawn(function() manualTest = true; goShop(); stayAtShop(); print("rod bought:", tryBuyRod()); manualTest = false end) end })
-DebugTab:Button({ Title = "🎣 ถือเบ็ด (ทดสอบ)", Callback = function() lastEquipTry = 0; task.spawn(equipRod) end })
-DebugTab:Button({
-    Title = "🔄 Reset สถานะ",
-    Callback = function()
-        shiftStarted = false; rodOwned = false; needSell = true; baitFailCount = 0
-        print("[Reset] cleared")
-    end,
-})
-
-print("[AutoFishLevel] ✅ Loaded")
+print("[FishBot] Loaded ✓  (ตกปลา + ขาย + ATM + ซื้อเหยื่อ + หลบสิ่งกีดขวาง)")
