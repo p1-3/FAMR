@@ -2,13 +2,18 @@
   ลำดับการทำงาน (ตามสเปกในไฟล์):
    1) เลือกโซนตกปลา -> ไปโซน -> ตกจนกระเป๋าเต็ม (ค่าเริ่มต้น 17 ช่อง)
    2) ไปขายที่ (-253.75, 255.99, 380.44) ด้วย sell_fish ALL
-   3) ขายเสร็จดูเหยื่อ: ยังมี -> กลับไปตกโซนเดิม
-      ไม่มี -> ไป ATM (-226.06, 254.81, 484.23) ถอนเงินตามจำนวนเหยื่อที่จะซื้อ
-            -> ไปจุดซื้อเหยื่อ (-136.21, 254.98, 151.36) -> buy ตามที่เลือกใน UI
-            -> มีคันเบ็ดในกระเป๋า -> กลับไปโซนที่เลือก
+   3) ขายเสร็จดูเหยื่อ/เบ็ด: ยังมี -> กลับไปตกโซนเดิม
+      ไม่มี -> ไป ATM (-226.06, 254.81, 484.23) ถอนเงินตามจำนวนที่จะซื้อ
+            -> ไปจุดซื้อเหยื่อ/เบ็ด (-136.21, 254.98, 151.36) -> buy ตามที่เลือกใน UI
+            -> กลับไปโซนที่เลือก
    4) เลือกวิธีเคลื่อนที่ได้: เดินเท้า(A* หลบสิ่งกีดขวาง) / รถ / Tween ตรง / เดินปกติ(Fast Walk 50)
    5) รถ: เลือกรถในตัว (ชื่อโมเดล = <ชื่อเรา>_<รหัสรถ>) สปอนผ่าน HurricaneAction
   ส่วนหลบสิ่งกีดขวางใช้ engine v2 เดิมจากไฟล์ของคุณ
+
+  แก้ไขรอบนี้:
+   - รถ: ประตูทุกบานถือเป็น "กำแพง" (ไม่ทะลุ แม้ประตูจะ CanCollide=false)  / เดินเท้ายังทะลุประตูบ้านได้เหมือนเดิม
+   - ไปซื้อเหยื่อ/เบ็ดด้วยรถ: ขับไปจอดหน้าประตูร้าน -> ลงรถ -> เดินเข้าไปซื้อ
+   - ซื้อเบ็ด: ใช้รีโมท ShopAction "buy" ตัวเดียวกับเหยื่อ, เลือกเบ็ดได้ใน UI, ถ้ามีเบ็ดนั้นในตัวแล้วจะไม่ซื้อ
 ]]
 
 local Players            = game:GetService("Players")
@@ -65,7 +70,7 @@ local CONFIG = {
 	NavCell = 1.5,
 	NavMaxNodes = 3500,
 	Clearance = 0.8,     -- ระยะเผื่อจากสิ่งกีดขวาง
-	ThroughDoors = true, -- ทะลุประตูบ้าน (เฉพาะตอนเดิน)
+	ThroughDoors = true, -- ทะลุประตูบ้าน (เฉพาะตอนเดิน) / รถไม่ทะลุเด็ดขาด
 	StuckTime = 2.5,
 	Horizon = 300,       -- วางแผนทีละช่วง (studs) ให้แมพ stream ทัน
 	LookAhead = 1.0,     -- มองข้างหน้า (วินาที x ความเร็ว)
@@ -106,6 +111,8 @@ local Nav = {
 	R = 2.3, R0 = 2.3, Rmin = 1.5,
 	overlap = OverlapParams.new(),
 	inc = RaycastParams.new(),
+	doorOverlap = OverlapParams.new(), -- ตรวจเฉพาะ "ประตู" (ไม่สน CanCollide) ใช้ตอนรถ
+	doorWalls = false,                 -- true = ประตูคือกำแพง
 	virtual = {},   -- สิ่งกีดขวางเสมือน (จุดที่เคยติดแต่ตรวจไม่เจอ)
 }
 Nav.overlap.FilterType = Enum.RaycastFilterType.Exclude
@@ -114,6 +121,9 @@ Nav.overlap.MaxParts = 64
 Nav.inc.FilterType = Enum.RaycastFilterType.Include
 Nav.inc.RespectCanCollide = true
 Nav.inc.IgnoreWater = true
+Nav.doorOverlap.FilterType = Enum.RaycastFilterType.Include
+Nav.doorOverlap.RespectCanCollide = false
+Nav.doorOverlap.MaxParts = 8
 
 local function hoverNow() return math.max(V.hover + CONFIG.HoverTrim, 0.2) end
 local function scanUp() return math.max(V.H, 6) end
@@ -270,32 +280,38 @@ local function autoYaw(vehicle, ext)
 	return (ext.X > ext.Z) and 90 or 0
 end
 
--- ประตูที่ "เดินทะลุได้" (เฉพาะประตูบ้านจริง ที่มี DoorSystem / InteriorDoor)
--- ประตูโรงรถ / CemeteryGate / ElevatorShaftGate / ตู้เซฟ ไม่ถือว่าทะลุได้
-local doorSet, doorScanT = {}, -1000
+-- ประตูบ้านจริง (DoorSystem / InteriorDoor / DoorCollisionPart)
+--   * เดินเท้า: ทะลุได้ (ถ้าเปิด ThroughDoors)
+--   * รถ: ถือเป็นกำแพงเสมอ (ไม่สน CanCollide)
+-- ประตูโรงรถ / CemeteryGate / ElevatorShaftGate / ตู้เซฟ ไม่อยู่ในชุดนี้ (เป็นสิ่งกีดขวางปกติ)
+local doorSet, doorOuter, doorList, doorScanT = {}, {}, {}, -1000
 local activeDoors = nil   -- ตั้งค่าเฉพาะตอนเดิน
 local DOOR_MODELS = { DoorSystem = true, InteriorDoor = true }
-local function scanDoors()
-	if os.clock() - doorScanT < 20 then return end
+local function scanDoors(force)
+	if not force and os.clock() - doorScanT < 20 then return end
 	doorScanT = os.clock()
 	local map = Workspace:FindFirstChild("Map")
 	local root = (map and map:FindFirstChild("Tiles")) or Workspace
-	local set = {}
+	local set, outer = {}, {}
 	for i, d in ipairs(root:GetDescendants()) do
 		if d:IsA("Model") then
 			if DOOR_MODELS[d.Name] then
 				for _, c in ipairs(d:GetDescendants()) do
 					if c:IsA("BasePart") and math.max(c.Size.X, c.Size.Y, c.Size.Z) < 14 then
 						set[c] = true
+						if d.Name == "DoorSystem" then outer[c] = true end
 					end
 				end
 			end
 		elseif d:IsA("BasePart") and d.Name == "DoorCollisionPart" then
 			set[d] = true
+			outer[d] = true
 		end
 		if i % 20000 == 0 then task.wait() end
 	end
-	doorSet = set
+	local list = {}
+	for p in pairs(set) do list[#list + 1] = p end
+	doorSet, doorOuter, doorList = set, outer, list
 end
 
 local function buildIgnore(extraModel)
@@ -313,9 +329,10 @@ local ignoreProvider = nil
 
 local function applyIgnore(ignore)
 	Nav.overlap.FilterDescendantsInstances = ignore
+	scanDoors()
 	if isFoot and CONFIG.ThroughDoors then
-		scanDoors()
 		activeDoors = doorSet
+		Nav.doorWalls = false
 		-- ray ลงพื้นต้องไม่เจอหัวประตู (ไม่งั้นตัวละครปีนขึ้นไปบนบานประตู)
 		local ex = table.clone(ignore)
 		for d in pairs(doorSet) do ex[#ex + 1] = d end
@@ -323,6 +340,11 @@ local function applyIgnore(ignore)
 	else
 		activeDoors = nil
 		rayParams.FilterDescendantsInstances = ignore
+		-- รถ (หรือเดินแบบไม่ทะลุประตู): ประตูทุกบาน = กำแพง
+		Nav.doorWalls = #doorList > 0
+		if Nav.doorWalls then
+			Nav.doorOverlap.FilterDescendantsInstances = doorList
+		end
 	end
 end
 
@@ -420,6 +442,16 @@ end
 local function volumeFree(x, z, floorY)
 	if virtualBlocked(x, z) then return false end
 	local R = Nav.R
+
+	-- ประตู = กำแพง (รถ): เช็กด้วยชุดประตูโดยเฉพาะ ไม่สนว่าประตู CanCollide อยู่หรือไม่
+	if Nav.doorWalls then
+		local dLow = floorY + 0.4
+		local dHigh = floorY + math.max(V.H, CONFIG.MaxStep + 1.5)
+		local dcf = CFrame.new(x, (dLow + dHigh) * 0.5, z)
+		local dparts = Workspace:GetPartBoundsInBox(dcf, Vector3.new(R * 2, dHigh - dLow, R * 2), Nav.doorOverlap)
+		if #dparts > 0 then return false end
+	end
+
 	local yLow = floorY + CONFIG.MaxStep
 	local yHigh = floorY + math.max(V.H, CONFIG.MaxStep + 1.5)
 	local hBox = yHigh - yLow
@@ -1282,7 +1314,7 @@ end
 
 
 ------------------------------------------------------------
--- BOT : ตกปลา -> เต็มกระเป๋า -> ขาย -> (ไม่มีเหยื่อ) ATM ถอน -> ซื้อเหยื่อ -> กลับไปตกโซนเดิม
+-- BOT : ตกปลา -> เต็มกระเป๋า -> ขาย -> (ไม่มีเหยื่อ/เบ็ด) ATM ถอน -> ซื้อ -> กลับไปตกโซนเดิม
 ------------------------------------------------------------
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -1364,6 +1396,9 @@ local BOT = {
 	Running = false, State = "ว่าง",
 	Zone = nil, Move = "foot",
 	Bait = "WormtecRegular", BuyCount = 50, BuyChunk = 1, BagFull = 17,
+	RodKey = nil,        -- เบ็ดที่เลือกไว้ (nil = ไม่ซื้อ ใช้เบ็ดที่มี)
+	RodBlocked = nil,    -- เบ็ดที่ซื้อไม่สำเร็จ/เงินไม่พอ -> ไม่พยายามซื้อซ้ำทุกรอบ
+	RodBought = {},      -- เบ็ดที่ซื้อผ่านแล้วในรอบนี้ (กันซื้อซ้ำถ้าตรวจชื่อไม่เจอ)
 	TweenSpeed = 45, FastSpeed = 50, FastOn = false, AnchorFish = false,
 	StepDelay = 0.25, FinishDelay = 0.35, MinigameTimeout = 40, MinBiteWait = 1.0, AfterBiteDelay = 0.4,
 	DefaultGUID = "6c97cf5b-87b8-4b36-a735-5f9a1248963f",
@@ -1376,7 +1411,7 @@ end
 BOT.Zone = ZONE_NAMES[1]
 
 local SELL_POS = pointByName["จุดขายปลา"].pos
-local BAIT_POS = pointByName["จุดซื้อเหยื่อ"].pos
+local BAIT_POS = pointByName["จุดซื้อเหยื่อ"].pos   -- ร้านเดียวกัน ซื้อทั้งเหยื่อและเบ็ด
 local ATM_POS  = pointByName["จุด ATM"].pos
 
 local MODE_ORDER = { "เดินเท้า (หลบสิ่งกีดขวาง)", "ขับรถ", "Tween ตรง", "เดินปกติ (Fast Walk)" }
@@ -1469,7 +1504,87 @@ local function fmtMoney(n)
 	return "$" .. s
 end
 
+------------------------------------------------------------
+-- ข้อมูลเบ็ด (อ่านจาก FishingData.RODS) + ตรวจว่ามีในตัวแล้วหรือยัง
+------------------------------------------------------------
+local ROD_BY_KEY = {}
+local NO_ROD = "ไม่ซื้อ (ใช้เบ็ดที่มีอยู่)"
+local ROD_LABEL, ROD_KEY_BY_LABEL = { NO_ROD }, {}
+do
+	local arr = {}
+	if FishingData and typeof(FishingData.RODS) == "table" then
+		for k, d in pairs(FishingData.RODS) do
+			if typeof(d) == "table" then arr[#arr + 1] = { key = tostring(k), d = d } end
+		end
+	end
+	table.sort(arr, function(a, b)
+		local oa, ob = tonumber(a.d.order) or 999, tonumber(b.d.order) or 999
+		if oa ~= ob then return oa < ob end
+		return a.key < b.key
+	end)
+	for _, e in ipairs(arr) do
+		local info = {
+			key = e.key,
+			name = tostring(e.d.displayName or e.key),
+			cost = tonumber(e.d.cost) or 0,
+			level = e.d.level,
+		}
+		ROD_BY_KEY[info.key] = info
+		local label = ("%s (Lv.%s) %s"):format(info.name, tostring(info.level or "?"), fmtMoney(info.cost))
+		if ROD_KEY_BY_LABEL[label] then label = label .. " [" .. info.key .. "]" end
+		ROD_LABEL[#ROD_LABEL + 1] = label
+		ROD_KEY_BY_LABEL[label] = info.key
+	end
+	if #arr == 0 then
+		warn("[FishBot] อ่าน FishingData.RODS ไม่ได้ — ระบบซื้อเบ็ดจะใช้ไม่ได้")
+	end
+end
+
+local function rodTools()
+	local out = {}
+	for _, c in ipairs({ player:FindFirstChildOfClass("Backpack"), player.Character }) do
+		if c then
+			for _, i in ipairs(c:GetChildren()) do
+				if i:IsA("Tool") and i.Name:find("FishingRod") then out[#out + 1] = i end
+			end
+		end
+	end
+	return out
+end
+local function endsWith(s, suf)
+	return suf ~= "" and #s >= #suf and s:sub(-#suf) == suf
+end
+-- คันเบ็ด (Tool) นี้คือเบ็ดตัวที่เลือกหรือไม่ (เทียบชื่อ Tool / attribute กับ key หรือ displayName)
+local function toolIsRod(tool, info)
+	local k, d = norm(info.key), norm(info.name)
+	local function m(s)
+		s = norm(s)
+		return s == k or s == d or s == "fishingrod" .. k or endsWith(s, k) or endsWith(s, d)
+	end
+	if m(tool.Name) then return true end
+	for _, v in pairs(tool:GetAttributes()) do
+		if typeof(v) == "string" and m(v) then return true end
+	end
+	return false
+end
+local function ownsRod(key)
+	local info = ROD_BY_KEY[key]
+	if not info then return false end
+	if BOT.RodBought[key] then return true end
+	for _, t in ipairs(rodTools()) do
+		if toolIsRod(t, info) then return true end
+	end
+	return false
+end
+
 local function getRod()
+	-- ถ้าเลือกเบ็ดไว้และมีอยู่ในตัว ให้ใช้ตัวนั้นก่อน
+	local pref = BOT.RodKey and ROD_BY_KEY[BOT.RodKey]
+	if pref then
+		for _, t in ipairs(rodTools()) do
+			if toolIsRod(t, pref) then return t end
+		end
+	end
 	local char = player.Character
 	if char then
 		for _, i in ipairs(char:GetChildren()) do
@@ -1653,7 +1768,59 @@ local function walkNormal(pos, myId)
 	return finish(result)
 end
 
-local function goTo(pos, label, myId)
+-- หาจุดจอดรถ "หน้าประตู" ที่ใกล้จุดหมาย (ร้านค้า)
+-- 1) หาประตูที่ใกล้จุดหมายที่สุด  2) วนหาจุดโล่งรอบประตู โดยเลือกฝั่งที่ "ไกลจากร้านกว่า" (= ด้านนอก)
+-- ต้องเรียกหลัง prepareVehicle เพราะใช้ค่า Nav/ขนาดรถ
+local function findParkSpot(pos)
+	if Workspace.StreamingEnabled then
+		pcall(function() Workspace:RequestStreamAroundAsync(pos, 2) end)
+	end
+	scanDoors()
+	local door, dd
+	local function consider(set)
+		for part in pairs(set) do
+			if part.Parent then
+				local pp = part.Position
+				local d = flatDist(pp, pos)
+				if d < 45 and math.abs(pp.Y - pos.Y) < 14 and (not dd or d < dd) then door, dd = pp, d end
+			end
+		end
+	end
+	consider(doorOuter)
+	if not door then consider(doorSet) end
+	if not door then
+		scanDoors(true) -- ประตูอาจเพิ่งโหลด (StreamingEnabled) -> สแกนใหม่
+		consider(doorOuter)
+		if not door then consider(doorSet) end
+	end
+	if not door then return nil end
+
+	local savedR = Nav.R
+	Nav.R = Nav.R0
+	for _, r in ipairs({ 6, 9, 12, 16 }) do
+		local lvlBest, lvlOut
+		for i = 0, 15 do
+			local a = i * math.pi / 8
+			local px, pz = door.X + math.cos(a) * r, door.Z + math.sin(a) * r
+			local f = floorAt(px, pz, pos.Y)
+			if f and math.abs(f - pos.Y) < 8 and volumeFree(px, pz, f) then
+				local outward = flatDist(Vector3.new(px, 0, pz), pos) - dd
+				if outward >= r * 0.5 and (not lvlOut or outward > lvlOut) then
+					lvlBest, lvlOut = Vector3.new(px, f, pz), outward
+				end
+			end
+		end
+		if lvlBest then
+			Nav.R = savedR
+			return lvlBest
+		end
+	end
+	Nav.R = savedR
+	return nil
+end
+
+-- park = true: (ใช้ตอนไปร้านซื้อเหยื่อ/เบ็ด) ถ้าเดินทางด้วยรถ ให้จอดหน้าประตูแล้วลงเดินเข้าไป
+local function goTo(pos, label, myId, park)
 	BOT.State = "เดินทางไป " .. label
 	local function near()
 		local r = root()
@@ -1664,15 +1831,39 @@ local function goTo(pos, label, myId)
 	local mode, res = BOT.Move, "failed"
 	if mode == "car" then
 		local car = carReady()
+		local spot
 		if car then
-			res = moveTo(pos, false, myId)
+			if park then
+				local v = getMyVehicle()
+				if v then prepareVehicle(v) end
+				spot = findParkSpot(pos)
+				if spot then
+					BOT.State = "ขับไปจอดหน้าประตู " .. label
+				else
+					print("[AutoDrive] ไม่พบประตูใกล้ " .. label .. " จะขับเข้าใกล้ที่สุดแล้วลงเดิน")
+				end
+			end
+			res = moveTo(spot or pos, false, myId)
 			exitSeat()
 		else
 			res = "nocar"
 		end
-		if res ~= "stopped" and not near() then
-			notify("รถไปไม่ถึง (" .. tostring(res) .. ") ลงเดินต่อ")
-			res = footTravel(pos, myId)
+		if res ~= "stopped" then
+			if park then
+				local rt = root()
+				if not rt or flatDist(rt.Position, pos) > 3 then
+					notify("จอดรถแล้ว ลงเดินเข้า" .. label)
+					local oldDoors = CONFIG.ThroughDoors
+					CONFIG.ThroughDoors = true -- คนเดินทะลุประตูเข้าร้านได้
+					res = footTravel(pos, myId)
+					CONFIG.ThroughDoors = oldDoors
+				else
+					res = "arrived"
+				end
+			elseif not near() then
+				notify("รถไปไม่ถึง (" .. tostring(res) .. ") ลงเดินต่อ")
+				res = footTravel(pos, myId)
+			end
 		end
 	elseif mode == "foot" then
 		res = footTravel(pos, myId)
@@ -1795,7 +1986,7 @@ local function fishLoop(zone, myId)
 end
 
 ------------------------------------------------------------
--- ขาย / ธนาคาร / ซื้อเหยื่อ
+-- ขาย / ธนาคาร / ซื้อเหยื่อ / ซื้อเบ็ด
 ------------------------------------------------------------
 local function sellAll()
 	for _ = 1, 3 do
@@ -1806,20 +1997,24 @@ local function sellAll()
 	return not bagFull()
 end
 
+-- ถอนเงินจากธนาคารให้เงินมือถึง need (เท่าที่ธนาคารมี) คืน true ถ้าเงินมือพอ
+local function withdrawCash(need)
+	local cash = getCash()
+	if cash >= need then return true end
+	local amt = math.min(need - cash, getBank())
+	if amt > 0 then
+		BOT.State = "ถอนเงิน " .. fmtMoney(amt)
+		pcall(function() BankAction:InvokeServer(token(), "withdraw", amt) end)
+		local t0 = os.clock()
+		while os.clock() - t0 < 3 and getCash() < cash + amt do task.wait(0.2) end
+	end
+	return getCash() >= need
+end
+
 -- ถอนเงินตามจำนวนเหยื่อที่จะซื้อ คืนจำนวนที่ซื้อได้จริง
 local function withdrawForBait(key, want)
 	local cost = BAIT[key].cost
-	local need = cost * want
-	local cash = getCash()
-	if cash < need then
-		local amt = math.min(need - cash, getBank())
-		if amt > 0 then
-			BOT.State = "ถอนเงิน " .. fmtMoney(amt)
-			pcall(function() BankAction:InvokeServer(token(), "withdraw", amt) end)
-			local t0 = os.clock()
-			while os.clock() - t0 < 3 and getCash() < cash + amt do task.wait(0.2) end
-		end
-	end
+	withdrawCash(cost * want)
 	return math.min(want, math.floor(getCash() / math.max(cost, 1)))
 end
 
@@ -1846,23 +2041,97 @@ local function buyBait(key, n, myId)
 	return true
 end
 
--- ไม่มีเหยื่อ: ไป ATM ถอนเงิน -> ไปจุดซื้อเหยื่อ -> ซื้อ
-local function restock(zone, myId)
-	local key = ZONE_BAIT[zone.name] or BOT.Bait
-	local cost = BAIT[key].cost
-	if getCash() < cost * BOT.BuyCount and getBank() > 0 then
+-- ซื้อเบ็ด: ใช้รีโมทเดียวกับเหยื่อ (ShopAction "buy" <key> 1)  ถ้ามีเบ็ดนั้นในตัวแล้วจะไม่ซื้อ
+local function buyRod(key, myId)
+	local info = ROD_BY_KEY[key]
+	if not info then return false, "ไม่รู้จักเบ็ดที่เลือก" end
+	if ownsRod(key) then
+		notify("มี " .. info.name .. " อยู่แล้ว ไม่ซื้อซ้ำ")
+		return true
+	end
+	if getCash() < info.cost then return false, "เงินไม่พอซื้อ " .. info.name end
+
+	local before = #rodTools()
+	BOT.State = "ซื้อเบ็ด " .. info.name
+	local ok = pcall(function() return ShopAction:InvokeServer(token(), "buy", key, 1) end)
+	if not ok then return false, "เรียกซื้อเบ็ดไม่ได้" end
+
+	local t0 = os.clock()
+	while os.clock() - t0 < 3 do
+		if not botLive(myId) and not live(myId) then break end
+		local countUp = #rodTools() > before
+		local own = false
+		for _, t in ipairs(rodTools()) do
+			if toolIsRod(t, info) then own = true break end
+		end
+		if own then
+			notify("ซื้อเบ็ด " .. info.name .. " แล้ว")
+			return true
+		end
+		if countUp then
+			-- เบ็ดเพิ่มจริงแต่ชื่อ Tool ไม่ตรงกับ key/displayName -> จำไว้ว่าซื้อแล้ว กันซื้อซ้ำ
+			BOT.RodBought[key] = true
+			notify("ซื้อเบ็ด " .. info.name .. " แล้ว (ชื่อ Tool ไม่ตรง จะไม่ซื้อซ้ำ)")
+			return true
+		end
+		task.wait(0.15)
+	end
+	return false, "ซื้อเบ็ดไม่ผ่าน (เงิน/เลเวล/อยู่ไกลร้าน?)"
+end
+
+-- ไปซื้อของ: (ถ้าเงินไม่พอ) ATM ถอน -> ไปร้าน (รถ = จอดหน้าประตูแล้วลงเดิน) -> ซื้อเบ็ด -> ซื้อเหยื่อ
+local function shopTrip(zone, needBait, needRod, myId)
+	local baitKey = ZONE_BAIT[zone.name] or BOT.Bait
+	local baitCost = math.max(BAIT[baitKey].cost, 1)
+	local rodKey = needRod and BOT.RodKey or nil
+	local rodInfo = rodKey and ROD_BY_KEY[rodKey] or nil
+	local rodCost = rodInfo and rodInfo.cost or 0
+	local want = needBait and BOT.BuyCount or 0
+	local need = rodCost + baitCost * want
+
+	if getCash() < need and getBank() > 0 then
 		if not goTo(ATM_POS, "ATM", myId) then return false end
+		withdrawCash(need)
 	end
-	local n = withdrawForBait(key, BOT.BuyCount)
-	if n <= 0 then
-		notify("เงินไม่พอซื้อ " .. BAIT[key].name .. " (มือ " .. fmtMoney(getCash()) .. " / ธนาคาร " .. fmtMoney(getBank()) .. ")")
-		return false
+
+	-- เงินไม่พอซื้อเบ็ด -> ข้ามเบ็ด (ไม่ล้มทั้งบอท) แล้วไม่พยายามซื้อซ้ำทุกรอบ
+	if rodInfo and getCash() < rodCost then
+		notify(("เงินไม่พอซื้อ %s (ต้องการ %s / มือ %s / ธนาคาร %s) ข้ามเบ็ด"):format(
+			rodInfo.name, fmtMoney(rodCost), fmtMoney(getCash()), fmtMoney(getBank())))
+		BOT.RodBlocked = rodKey
+		rodInfo, rodKey, rodCost = nil, nil, 0
+		if not needBait then return true end
 	end
-	if not goTo(BAIT_POS, "จุดซื้อเหยื่อ", myId) then return false end
-	local ok, why = buyBait(key, n, myId)
-	if not ok then notify(why or "ซื้อเหยื่อไม่สำเร็จ") return false end
-	notify(("ซื้อ %s x%d แล้ว"):format(BAIT[key].name, n))
+
+	local nBait = 0
+	if needBait then
+		nBait = math.min(want, math.floor((getCash() - rodCost) / baitCost))
+		if nBait <= 0 then
+			notify("เงินไม่พอซื้อ " .. BAIT[baitKey].name .. " (มือ " .. fmtMoney(getCash()) .. " / ธนาคาร " .. fmtMoney(getBank()) .. ")")
+			return false
+		end
+	end
+
+	if not goTo(BAIT_POS, "จุดซื้อเหยื่อ", myId, true) then return false end
+
+	if rodInfo then
+		local ok, why = buyRod(rodKey, myId)
+		if not ok then
+			notify(why or "ซื้อเบ็ดไม่สำเร็จ")
+			BOT.RodBlocked = rodKey
+		end
+	end
+	if nBait > 0 then
+		local ok, why = buyBait(baitKey, nBait, myId)
+		if not ok then notify(why or "ซื้อเหยื่อไม่สำเร็จ") return false end
+		notify(("ซื้อ %s x%d แล้ว"):format(BAIT[baitKey].name, nBait))
+	end
 	return true
+end
+
+local function needRodNow()
+	local key = BOT.RodKey
+	return key ~= nil and ROD_BY_KEY[key] ~= nil and BOT.RodBlocked ~= key and not ownsRod(key)
 end
 
 ------------------------------------------------------------
@@ -1881,9 +2150,11 @@ local function botMain(myId)
 			notify("ขายปลาแล้ว")
 		end
 
-		-- 2) ดูเหยื่อ: ไม่มี -> ATM -> ซื้อ
-		if not hasBait(zone) then
-			if not restock(zone, myId) then break end
+		-- 2) ดูเหยื่อ / เบ็ดที่เลือก: ขาดอย่างใดอย่างหนึ่ง -> ATM -> ไปร้าน -> ซื้อ
+		local needBait = not hasBait(zone)
+		local needRod = needRodNow()
+		if needBait or needRod then
+			if not shopTrip(zone, needBait, needRod, myId) then break end
 		end
 
 		-- 3) มีคันเบ็ดไหม
@@ -1934,6 +2205,7 @@ end
 local function startBot()
 	if BOT.Running then return end
 	BOT.Running = true
+	BOT.RodBlocked = nil
 	runAsync(botMain)
 end
 local function stopBot()
@@ -1952,7 +2224,7 @@ end
 local Window = WindUI:CreateWindow({
 	Title = "Fishing Bot",
 	Icon = "fish",
-	Author = "ตกปลา · ขาย · ATM · ซื้อเหยื่อ",
+	Author = "ตกปลา · ขาย · ATM · ซื้อเหยื่อ/เบ็ด",
 	Folder = "FishBotUI",
 	Size = UDim2.fromOffset(580, 470),
 	Theme = "Dark",
@@ -1991,6 +2263,16 @@ TabFarm:Dropdown({
 	Callback = function(v)
 		v = pick(v)
 		if BAIT_BY_LABEL[v] then BOT.Bait = BAIT_BY_LABEL[v] end
+	end,
+})
+TabFarm:Dropdown({
+	Title = "เบ็ดที่ต้องการ (ยังไม่มี = ไปซื้อให้ / มีแล้ว = ไม่ซื้อ)",
+	Values = ROD_LABEL,
+	Value = NO_ROD,
+	Callback = function(v)
+		v = pick(v)
+		BOT.RodBlocked = nil
+		BOT.RodKey = ROD_KEY_BY_LABEL[v] -- เลือก "ไม่ซื้อ" -> nil
 	end,
 })
 TabFarm:Slider({
@@ -2064,7 +2346,7 @@ TabMove:Slider({
 	Callback = function(v) CONFIG.Clearance = tonumber(v) or CONFIG.Clearance end,
 })
 TabMove:Toggle({
-	Title = "ตอนเดิน: ทะลุประตูบ้านได้",
+	Title = "ตอนเดิน: ทะลุประตูบ้านได้ (รถไม่ทะลุเสมอ)",
 	Value = CONFIG.ThroughDoors,
 	Callback = function(s) CONFIG.ThroughDoors = s end,
 })
@@ -2131,7 +2413,7 @@ TabMan:Dropdown({
 	end,
 })
 TabMan:Button({
-	Title = "ไปจุดที่เลือก",
+	Title = "ไปจุดที่เลือก (ร้านเหยื่อ/เบ็ด: รถจอดหน้าประตู)",
 	Callback = function()
 		local p = pointByName[manualName]
 		if not p then return end
@@ -2140,7 +2422,7 @@ TabMan:Button({
 			if autoToggle then pcall(function() autoToggle:Set(false) end) end
 		end
 		runAsync(function(myId)
-			if goTo(p.pos, p.name, myId) then notify("ถึง " .. p.name .. " แล้ว") end
+			if goTo(p.pos, p.name, myId, p.pos == BAIT_POS) then notify("ถึง " .. p.name .. " แล้ว") end
 		end)
 	end,
 })
@@ -2172,6 +2454,24 @@ TabMan:Button({
 		end)
 	end,
 })
+TabMan:Button({
+	Title = "ถอนเงิน + ซื้อเบ็ดที่เลือกตอนนี้ (ต้องอยู่ใกล้ ATM/ร้าน)",
+	Callback = function()
+		local key = BOT.RodKey
+		if not key or not ROD_BY_KEY[key] then notify("ยังไม่ได้เลือกเบ็ดในหน้าออโต้ฟาร์ม") return end
+		runAsync(function(myId)
+			BOT.Running = true
+			if ownsRod(key) then
+				notify("มี " .. ROD_BY_KEY[key].name .. " อยู่แล้ว ไม่ซื้อซ้ำ")
+			else
+				withdrawCash(ROD_BY_KEY[key].cost)
+				local ok, why = buyRod(key, myId)
+				if not ok then notify(why or "ซื้อเบ็ดไม่สำเร็จ") end
+			end
+			BOT.Running = false
+		end)
+	end,
+})
 
 pcall(function() Window:SelectTab(1) end)
 
@@ -2198,4 +2498,4 @@ genv.__AutoDriveUI = {
 	end,
 }
 
-print("[FishBot] Loaded ✓  (ตกปลา + ขาย + ATM + ซื้อเหยื่อ + หลบสิ่งกีดขวาง)")
+print("[FishBot] Loaded ✓  (ตกปลา + ขาย + ATM + ซื้อเหยื่อ/เบ็ด + หลบสิ่งกีดขวาง + รถไม่ทะลุประตู)")
