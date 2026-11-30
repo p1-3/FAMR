@@ -1,4 +1,4 @@
---[[ FISHING BOT + AUTO DRIVE/WALK  (WindUI)  v3 "หลบโหด + ยกรถข้ามรั้ว"
+--[[ FISHING BOT + AUTO DRIVE/WALK  (WindUI)  v3.1 "หลบโหด + ยกรถข้ามรั้ว + ขับใต้ดิน"
   ลำดับการทำงาน:
    1) เลือกโซนตกปลา -> ไปโซน -> ตกจนกระเป๋าเต็ม (ค่าเริ่มต้น 17 ช่อง)
    2) ไปขายที่ (-253.75, 255.99, 380.44) ด้วย sell_fish ALL
@@ -20,6 +20,13 @@
    - ใหม่: ติดแล้วถอยกลับจุดก่อนหน้า (breadcrumb) + ถ้าเริ่มวิ่งตอนรถฝังในของอยู่ จะขยับออกจุดโล่งก่อน
    - ใหม่: ค้นหาทางกว้างขึ้น (pad 160-260) เวลาเจออาคาร/กำแพงยาว
   ส่วนอื่น (ตกปลา/ขาย/ATM/ซื้อเหยื่อ/ซื้อเบ็ด) เหมือนเดิม
+
+  ใหม่ (v3.1) — ขับใต้ดิน (Underground):
+   - วาร์ปรถไปจุดเริ่ม (60.10, 248.02, -131.64) แล้วดิ่งลง 131.64 studs -> วิ่งที่ Y=116.38 (ปรับได้ใน UI ใส่ -131.64 ได้)
+   - พื้นล่องหนเฉพาะเครื่องเรา (CanCollide=true, CanQuery=false) รองทั้งแมพ -> รถไม่ร่วงลง void เซิร์ฟมองไม่เห็นพื้นนี้
+   - ใต้ดินไม่มีสิ่งกีดขวาง -> วิ่งเส้นตรงที่ Y คงที่ + watchdog ดึงกลับถ้า Y หลุด
+   - Bypass: ตั้ง AssemblyLinearVelocity ให้เซิร์ฟเห็นเหมือนขับปกติ + เคลื่อนที่ต่อเนื่อง + สไลด์ลง/ขึ้นนุ่ม ๆ กันเช็ค teleport
+   - ถึงจุดหมาย -> สไลด์ขึ้นพื้นตรงจุดนั้น แล้วลงเดิน/ตกปลาตามเดิม
 ]]
 
 local Players            = game:GetService("Players")
@@ -94,6 +101,15 @@ local CONFIG = {
 	AutoEscape = true,   -- ถ้าเริ่มวิ่งตอนฝังในสิ่งกีดขวาง ให้ขยับออกจุดโล่งก่อน
 }
 
+-- ===== โหมดขับใต้ดิน (v3.1) =====
+CONFIG.UnderDrive  = true                                    -- เปิดขับใต้ดินเมื่อเลือกโหมด "ขับรถ"
+CONFIG.UnderEntry  = Vector3.new(60.10, 248.02, -131.64)     -- จุดวาร์ปเริ่ม
+CONFIG.UnderDrop   = 131.64                                  -- ดิ่งลงจากจุดเริ่มกี่ studs
+CONFIG.UnderY      = CONFIG.UnderEntry.Y - CONFIG.UnderDrop  -- = 116.38 (ตั้ง -131.64 ได้ใน UI)
+CONFIG.UnderAtEntry = true                                   -- true = วาร์ปไปจุดเริ่มก่อนลง / false = ลงตรงจุดที่ยืนอยู่
+CONFIG.UnderSmooth = true                                    -- สไลด์ลง/ขึ้นนุ่ม ๆ (กันเช็ค teleport)
+CONFIG.UnderSlideT = 0.45                                    -- เวลาสไลด์ (วินาที)
+
 -- สถานะ
 local selectedName = pointNames[1]
 local showLine = true
@@ -150,6 +166,7 @@ Nav.inc.IgnoreWater = true
 Nav.doorOverlap.FilterType = Enum.RaycastFilterType.Include
 Nav.doorOverlap.RespectCanCollide = false
 Nav.doorOverlap.MaxParts = 8
+Nav.under = false   -- true = กำลังขับใต้ดิน (ใช้พื้นจำลองที่ CONFIG.UnderY)
 
 local function hoverNow() return math.max(V.hover + CONFIG.HoverTrim, 0.2) end
 local function scanUp() return math.max(V.H, 6) end
@@ -232,6 +249,32 @@ local function zeroVelocity(roots)
 		r.AssemblyLinearVelocity = Vector3.zero
 		r.AssemblyAngularVelocity = Vector3.zero
 	end
+end
+
+------------------------------------------------------------
+-- พื้นล่องหนใต้ดิน (มีเฉพาะเครื่องเรา เซิร์ฟมองไม่เห็น)
+------------------------------------------------------------
+local underFloor = nil
+local function ensureUnderFloor()
+	if underFloor and underFloor.Parent then
+		underFloor.Position = Vector3.new(CONFIG.UnderEntry.X, CONFIG.UnderY - 0.5, CONFIG.UnderEntry.Z)
+		return
+	end
+	local p = Instance.new("Part")
+	p.Name = "AutoDrive_UnderRoad"
+	p.Anchored = true
+	p.CanCollide = true    -- รถวาง/ชนพื้นนี้ได้จริง (เฉพาะ client)
+	p.CanQuery = false     -- raycast/overlap ของเราไม่เจอ (ใช้ระดับ Y จำลองแทน)
+	p.CanTouch = false
+	p.CastShadow = false
+	p.Transparency = 1
+	p.Size = Vector3.new(30000, 1, 30000)
+	p.Position = Vector3.new(CONFIG.UnderEntry.X, CONFIG.UnderY - 0.5, CONFIG.UnderEntry.Z)
+	p.Parent = Workspace
+	underFloor = p
+end
+local function removeUnderFloor()
+	if underFloor then underFloor:Destroy() underFloor = nil end
 end
 
 ------------------------------------------------------------
@@ -421,11 +464,13 @@ local function prepareVehicle(vehicle)
 	Nav.R = Nav.R0
 	Nav.lift = CONFIG.LiftEnabled
 
-	local g0 = Workspace:Raycast(pivot.Position + Vector3.new(0, 3, 0), Vector3.new(0, -300, 0), rayParams)
-	local rayH = g0 and (pivot.Position.Y - g0.Position.Y) or nil
-	local geoH = (mnv and mnv.Y < -0.2) and -mnv.Y or nil
-	local h0 = (rayH and geoH) and math.min(rayH, geoH) or rayH or geoH or 3
-	V.hover = math.clamp(h0, 0.5, 14)
+	if not Nav.under then
+		local g0 = Workspace:Raycast(pivot.Position + Vector3.new(0, 3, 0), Vector3.new(0, -300, 0), rayParams)
+		local rayH = g0 and (pivot.Position.Y - g0.Position.Y) or nil
+		local geoH = (mnv and mnv.Y < -0.2) and -mnv.Y or nil
+		local h0 = (rayH and geoH) and math.min(rayH, geoH) or rayH or geoH or 3
+		V.hover = math.clamp(h0, 0.5, 14)
+	end
 
 	yawOffset = autoYaw(vehicle, ext)
 end
@@ -461,6 +506,7 @@ end
 -- Nav (A* หลบสิ่งกีดขวาง)
 ------------------------------------------------------------
 local function floorAt(x, z, refY)
+	if Nav.under then return CONFIG.UnderY end
 	local up = CONFIG.MaxStep + 1.2
 	local r = Workspace:Raycast(Vector3.new(x, refY + up, z), Vector3.new(0, -(up + CONFIG.MaxDropCell), 0), rayParams)
 	if r and r.Normal.Y >= 0.55 then return r.Position.Y end
@@ -501,6 +547,7 @@ end
 --   ถ้า Nav.lift เปิด: ชิ้นที่ยอดสูงจากพื้นไม่เกิน LiftMax ถือว่า "ยกข้ามได้" (ยกเว้นชิ้นที่ล็อกเป็นกำแพง)
 local function volumeFree(x, z, floorY, dir)
 	Nav.lastBlock = nil
+	if Nav.under then return true end
 	if virtualBlocked(x, z) then return false end
 	local R = Nav.R
 	local flat = dir and flatUnit(dir) or nil
@@ -1029,7 +1076,7 @@ end
 
 -- ตรวจเส้นทางทุก ๆ 2 studs ด้วยกล่องรูปร่างรถจริง (หมุนตามทิศ) -> คืน s, ตำแหน่ง, ชิ้นที่ชน (nil = ผ่านหมด)
 local function validatePath(path)
-	if not useOriented() then return nil end
+	if not useOriented() or Nav.under then return nil end
 	local lastY = path.pts[1].Y
 	local s = 4
 	while s < path.len - 1 do
@@ -1167,13 +1214,28 @@ local function makeActor(foot)
 	local v = getMyVehicle()
 	if not v then return nil end
 	local roots = collectRoots(v)
+	local lastPos, lastT = nil, nil
 	return {
 		model = v,
 		seatVehicle = v,
 		pivot = function() return v:GetPivot() end,
 		set = function(cf)
 			v:PivotTo(cf)
-			zeroVelocity(roots)
+			if Nav.under then
+				-- Bypass: ส่ง velocity ให้เซิร์ฟเห็นเหมือน "ขับ" จริง ไม่ใช่ teleport รัว ๆ
+				local now = os.clock()
+				local dt = math.max(now - (lastT or now), 1/240)
+				local vel = (cf.Position - (lastPos or cf.Position)) / dt
+				local cap = math.max(CONFIG.Speed, 10) * 1.15
+				if vel.Magnitude > cap then vel = vel.Unit * cap end
+				for _, r in ipairs(roots) do
+					r.AssemblyLinearVelocity = vel
+					r.AssemblyAngularVelocity = Vector3.zero
+				end
+				lastPos, lastT = cf.Position, now
+			else
+				zeroVelocity(roots)
+			end
 		end,
 	}
 end
@@ -1186,6 +1248,7 @@ local LEAD = 0.05
 -- มองไปข้างหน้าตามเส้นทาง คืนระยะที่เจอสิ่งกีดขวางครั้งแรก (nil = โล่ง)
 -- (โหมดโหด: ตรวจด้วยกล่องรูปร่างรถจริงหมุนตามทิศเส้นทาง)
 local function scanAhead(path, s0, dist, y0)
+	if Nav.under then return nil end
 	local saved = Nav.R
 	Nav.R = math.max(Nav.Rmin, saved * 0.88) -- เผื่อเส้นที่ถูกลดมุมเล็กน้อย จะได้ไม่ตรวจเจอซ้ำเพราะเศษทศนิยม
 	local oriented = useOriented()
@@ -1208,6 +1271,7 @@ end
 
 -- ความสูงพื้นใต้จุด (x,z): ถ้าเปิดยก จะนับ "ยอดรั้ว/สิ่งกีดขวางเตี้ย" เป็นพื้นด้วย (เฉพาะที่สูงจากพื้นจริงไม่เกิน LiftMax)
 local function groundCol(x, z, alt)
+	if Nav.under then return CONFIG.UnderY end
 	local s = alt + scanUp()
 	local r = Workspace:Raycast(Vector3.new(x, s, z), Vector3.new(0, -3000, 0), rayParams)
 	local g1 = r and r.Position.Y or nil
@@ -1288,6 +1352,15 @@ local function driveRoute(actor, path, guard, myId, isFinal)
 			end
 		end
 		local cur = actor.pivot()
+		if Nav.under then
+			local minY = CONFIG.UnderY + hoverNow() - 6
+			if cur.Position.Y < minY then
+				local fix = CFrame.new(cur.Position.X, CONFIG.UnderY + hoverNow(), cur.Position.Z) * cur.Rotation
+				actor.set(fix)
+				cfv.Value = fix
+				cur = actor.pivot()
+			end
+		end
 		if (cur.Position - cfv.Value.Position).Magnitude > 20 then result = "replan" break end
 
 		-- breadcrumb: จำตำแหน่งที่เคยผ่านมาไว้ถอยกลับเวลาติด
@@ -1342,6 +1415,7 @@ local function driveRoute(actor, path, guard, myId, isFinal)
 		-- ===== ความสูง: ยกรถข้ามรั้ว/สิ่งกีดขวาง (วัดทั้งตัวรถ หัว/ท้าย/ข้าง) =====
 		local hv = hoverNow()
 		local margin = isFoot and 0.2 or (CONFIG.Margin + (Nav.lift and CONFIG.LiftClear or 0))
+		if Nav.under then margin = 0 end
 		local hl = isFoot and 0 or V.L * 0.5
 		local gNow = groundBody(np, newHeading, planAlt) or (planAlt - hv)
 		local nextAlt = gNow + hv
@@ -1357,7 +1431,7 @@ local function driveRoute(actor, path, guard, myId, isFinal)
 
 		-- ===== Blockcast: กวาดตัวรถจริง กันชนที่ตรวจไม่เจอ =====
 		local sweepBad = false
-		if CONFIG.HardMode and not isFoot then
+		if CONFIG.HardMode and not isFoot and not Nav.under then
 			local curPos = cfv.Value.Position
 			for _ = 1, 3 do
 				local nextPos0 = Vector3.new(np.X, nextAlt, np.Z)
@@ -1431,6 +1505,11 @@ end
 local function planWindow(from, stand, abort)
 	local dist = flatDist(from, stand)
 	local final = dist <= CONFIG.Horizon
+
+	if Nav.under then
+		local sliced, fin = sliceCoarse({ from, stand }, CONFIG.Horizon)
+		return buildPath(sliced), { partial = false, unresolved = 0, repaired = 0 }, fin, false
+	end
 
 	-- ให้แมพช่วงข้างหน้าโหลดก่อนวางแผน (StreamingEnabled)
 	if Workspace.StreamingEnabled then
@@ -1514,7 +1593,7 @@ local function moveTo(target, foot, myId)
 		local pivot = actor.pivot()
 
 		-- ฝังอยู่ในสิ่งกีดขวาง (เช่นติดกำแพง/ประตูโรงรถ) -> ขยับออกจุดโล่งที่ใกล้ที่สุดก่อน
-		if CONFIG.AutoEscape then
+		if CONFIG.AutoEscape and not Nav.under then
 			local pp = pivot.Position
 			local f0 = floorAt(pp.X, pp.Z, pp.Y - hoverNow()) or (pp.Y - hoverNow())
 			local savedR = Nav.R
@@ -2105,6 +2184,82 @@ local function findParkSpot(pos)
 	return nil
 end
 
+------------------------------------------------------------
+-- ลงใต้ดิน / ขึ้นพื้น (v3.1)
+------------------------------------------------------------
+local oldFallen = nil
+local function slideCar(v, fromCF, toCF, dur, vel, myId)
+	local roots = collectRoots(v)
+	local t0 = os.clock()
+	while os.clock() - t0 < dur do
+		if myId and runId ~= myId then break end
+		local a = math.clamp((os.clock() - t0) / dur, 0, 1)
+		v:PivotTo(fromCF:Lerp(toCF, a))
+		for _, r in ipairs(roots) do
+			r.AssemblyLinearVelocity = vel
+			r.AssemblyAngularVelocity = Vector3.zero
+		end
+		RunService.Heartbeat:Wait()
+	end
+	v:PivotTo(toCF)
+	zeroVelocity(roots)
+end
+
+local function enterUnderground(myId)
+	local v = getMyVehicle()
+	if not v or not isSeatedIn(v) then return false end
+	prepareVehicle(v) -- วัด hover ตอนยังอยู่บนพื้น
+	ensureUnderFloor()
+	if oldFallen == nil then
+		oldFallen = Workspace.FallenPartsDestroyHeight
+		pcall(function()
+			Workspace.FallenPartsDestroyHeight = math.min(oldFallen, CONFIG.UnderY - 400)
+		end)
+	end
+	local piv = v:GetPivot()
+	local e = CONFIG.UnderAtEntry and CONFIG.UnderEntry
+		or Vector3.new(piv.Position.X, CONFIG.UnderEntry.Y, piv.Position.Z)
+	local goal = CFrame.new(e.X, CONFIG.UnderY + hoverNow(), e.Z) * piv.Rotation
+	Nav.under = true
+	if CONFIG.UnderSmooth then
+		local start = CFrame.new(e.X, piv.Position.Y, e.Z) * piv.Rotation
+		v:PivotTo(start)
+		slideCar(v, start, goal, CONFIG.UnderSlideT, Vector3.new(0, -80, 0), myId)
+	else
+		v:PivotTo(goal)
+		zeroVelocity(collectRoots(v))
+	end
+	print(("[AutoDrive] ลงใต้ดิน Y=%.2f (X=%.1f Z=%.1f)"):format(CONFIG.UnderY, e.X, e.Z))
+	return true
+end
+
+local function exitUnderground(pos, myId)
+	Nav.under = false
+	local v = getMyVehicle()
+	if v then
+		local piv = v:GetPivot()
+		local hit = Workspace:Raycast(
+			Vector3.new(pos.X, math.max(pos.Y, CONFIG.UnderEntry.Y) + 12, pos.Z),
+			Vector3.new(0, -120, 0), rayParams)
+		local gy = hit and hit.Position.Y or pos.Y
+		if gy < pos.Y - 6 then gy = pos.Y end -- จุดบนน้ำ/ท่าเรือ: ใช้ Y ที่กำหนด กันไปโผล่พื้นทะเล
+		local goal = CFrame.new(pos.X, gy + hoverNow(), pos.Z) * piv.Rotation
+		if CONFIG.UnderSmooth then
+			local start = CFrame.new(pos.X, piv.Position.Y, pos.Z) * piv.Rotation
+			v:PivotTo(start)
+			slideCar(v, start, goal, CONFIG.UnderSlideT, Vector3.new(0, 60, 0), myId)
+		else
+			v:PivotTo(goal)
+			zeroVelocity(collectRoots(v))
+		end
+	end
+	removeUnderFloor()
+	if oldFallen ~= nil then
+		pcall(function() Workspace.FallenPartsDestroyHeight = oldFallen end)
+		oldFallen = nil
+	end
+end
+
 -- park = true: (ใช้ตอนไปร้านซื้อเหยื่อ/เบ็ด) ถ้าเดินทางด้วยรถ ให้จอดหน้าประตูแล้วลงเดินเข้าไป
 local function goTo(pos, label, myId, park)
 	BOT.State = "เดินทางไป " .. label
@@ -2129,7 +2284,13 @@ local function goTo(pos, label, myId, park)
 					print("[AutoDrive] ไม่พบประตูใกล้ " .. label .. " จะขับเข้าใกล้ที่สุดแล้วลงเดิน")
 				end
 			end
-			res = moveTo(spot or pos, false, myId)
+			local target = spot or pos
+			if CONFIG.UnderDrive and enterUnderground(myId) then
+				res = moveTo(target, false, myId)
+				exitUnderground(target, myId)
+			else
+				res = moveTo(target, false, myId)
+			end
 			exitSeat()
 		else
 			res = "nocar"
@@ -2502,6 +2663,12 @@ local function stopBot()
 	currentPath = nil
 	restoreChar()
 	setAnchor(false)
+	if Nav.under then
+		local v = getMyVehicle()
+		local pp = v and v:GetPivot().Position or (root() and root().Position)
+		if pp then exitUnderground(Vector3.new(pp.X, CONFIG.UnderEntry.Y, pp.Z)) end
+		Nav.under = false
+	end
 end
 
 ------------------------------------------------------------
@@ -2719,6 +2886,55 @@ TabCar:Button({
 	Title = "ลงรถ",
 	Callback = function() task.spawn(exitSeat) end,
 })
+TabCar:Toggle({
+	Title = "ขับใต้ดิน (วาร์ปลงใต้แมพ แล้วขับไปจุดหมาย)",
+	Value = CONFIG.UnderDrive,
+	Callback = function(s) CONFIG.UnderDrive = s end,
+})
+TabCar:Slider({
+	Title = "ระดับ Y ใต้ดิน (ใส่ -131.64 ได้)",
+	Step = 0.5,
+	Value = { Min = -400, Max = 240, Default = CONFIG.UnderY },
+	Callback = function(v)
+		CONFIG.UnderY = tonumber(v) or CONFIG.UnderY
+		if Nav.under then ensureUnderFloor() end
+	end,
+})
+TabCar:Toggle({
+	Title = "วาร์ปไปจุดเริ่ม (60.10, -131.64) ก่อนลง / ปิด = ลงตรงจุดปัจจุบัน",
+	Value = CONFIG.UnderAtEntry,
+	Callback = function(s) CONFIG.UnderAtEntry = s end,
+})
+TabCar:Toggle({
+	Title = "สไลด์ลง/ขึ้นนุ่ม ๆ (กันเช็ค teleport)",
+	Value = CONFIG.UnderSmooth,
+	Callback = function(s) CONFIG.UnderSmooth = s end,
+})
+TabCar:Button({
+	Title = "วาร์ปรถลงใต้ดินตอนนี้",
+	Callback = function()
+		task.spawn(function()
+			if carReady() and enterUnderground(runId) then
+				notify(("ลงใต้ดิน Y=%.2f แล้ว"):format(CONFIG.UnderY))
+			else
+				notify("ลงใต้ดินไม่สำเร็จ (ต้องนั่งรถก่อน)")
+			end
+		end)
+	end,
+})
+TabCar:Button({
+	Title = "ขึ้นพื้นตรงจุดนี้",
+	Callback = function()
+		task.spawn(function()
+			local v = getMyVehicle()
+			local pp = v and v:GetPivot().Position
+			if pp then
+				exitUnderground(Vector3.new(pp.X, CONFIG.UnderEntry.Y, pp.Z))
+				notify("ขึ้นพื้นแล้ว")
+			end
+		end)
+	end,
+})
 
 -- ===== แมนนวล =====
 local manualName = POINTS[1].name
@@ -2810,9 +3026,10 @@ task.spawn(function()
 	while uiAlive do
 		local u, l = bagInfo()
 		local _, baits = baitCounts()
-		local txt = ("%s\nกระเป๋า: %d/%s (เต็มที่ %d) | เหยื่อ: %d\nเงินมือ: %s | ธนาคาร: %s\nกำแพงที่ล็อก: %d ชิ้น | Blockcast: %s"):format(
+		local txt = ("%s\nกระเป๋า: %d/%s (เต็มที่ %d) | เหยื่อ: %d\nเงินมือ: %s | ธนาคาร: %s\nกำแพงที่ล็อก: %d ชิ้น | Blockcast: %s | ใต้ดิน: %s"):format(
 			BOT.State, u, l > 0 and tostring(l) or "?", BOT.BagFull, baits, fmtMoney(getCash()), fmtMoney(getBank()),
-			Nav.hardN, hasBlockcast and "พร้อม" or "ไม่รองรับ")
+			Nav.hardN, hasBlockcast and "พร้อม" or "ไม่รองรับ",
+			Nav.under and ("Y " .. string.format("%.1f", CONFIG.UnderY)) or "-")
 		pcall(function() statusPara:SetDesc(txt) end)
 		task.wait(1)
 	end
@@ -2823,9 +3040,10 @@ genv.__AutoDriveUI = {
 		uiAlive = false
 		stopBot()
 		setFast(false)
+		pcall(removeUnderFloor)
 		if BOT.evConn then BOT.evConn:Disconnect() BOT.evConn = nil end
 		pcall(function() Window:Destroy() end)
 	end,
 }
 
-print("[FishBot] Loaded ✓ v3 (ตกปลา + ขาย + ATM + ซื้อเหยื่อ/เบ็ด + หลบโหด + ยกรถข้ามรั้ว + ล็อกประตูโรงรถ)")
+print("[FishBot] Loaded ✓ v3.1 (ตกปลา + ขาย + ATM + ซื้อเหยื่อ/เบ็ด + หลบโหด + ยกรถข้ามรั้ว + ล็อกประตูโรงรถ + ขับใต้ดิน)")
