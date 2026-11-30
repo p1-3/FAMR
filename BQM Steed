@@ -1,4 +1,4 @@
---[[ FISHING BOT + AUTO DRIVE/WALK  (WindUI)  v3.2 "หลบโหด + ยกรถข้ามรั้ว + ขับใต้ดินหลบท่อ"
+--[[ FISHING BOT + AUTO DRIVE/WALK  (WindUI)  v3.3 "หลบโหด + ยกรถข้ามรั้ว + ขับใต้ดินหลบท่อ"
   ลำดับการทำงาน:
    1) เลือกโซนตกปลา -> ไปโซน -> ตกจนกระเป๋าเต็ม (ค่าเริ่มต้น 17 ช่อง)
    2) ไปขายที่ (-253.75, 255.99, 380.44) ด้วย sell_fish ALL
@@ -34,6 +34,13 @@
    - ใต้ดินไปต่อไม่ได้ -> ขึ้นพื้นที่จุดโล่งตรงนั้น (เช็กไม่มีหลังคาทับ) แล้วขับบนพื้นต่อ
    - ขึ้นพื้นที่ปลายทางจะเลือกจุดโล่งที่ไม่มีหลังคา/ของขวางทับ (ไม่โผล่ในบ้าน/บนหลังคา)
    - จุดโยนเบ็ดคงที่ (CAST_FIXED) ใช้เฉพาะเมื่ออยู่ในระยะโยน
+
+  v3.3 — แก้ "ขึ้นบกแล้วไปโผล่ระดับ 240 ยืนตกปลาใต้พื้น":
+   - สาเหตุ: พิกัดจุดตกปลา Y=243.29 คือ "ยืนบนพื้นล่องหนใต้ดิน (240) + ความสูงตัวละคร" ไม่ใช่พื้นจริง
+     (จาก dump พื้นจริงตรงจุด Lv.1/Lv.10 สูง ~251) โค้ดเดิมใช้ Y นั้นเป็นตัวอ้างอิง เลยมองพื้นจริงที่ 251 เป็น "หลังคา" แล้วข้ามไป
+     ไปจอดที่แผ่นใต้ดินระดับ ~240 แทน
+   - ใหม่: ก่อนไปทุกครั้ง หาพื้นจริงตรง (X,Z) ของจุดหมายด้วย raycast จากฟ้า (ข้ามหลังคา) แล้วใช้ Y พื้นจริงแทน
+   - ใหม่: ตอนขึ้นพื้นใช้ช่วงอ้างอิงกว้างขึ้น (ไม่ใช้ Y ของจุดหมายที่อาจผิดเป็นตัวตัดสิน)
 ]]
 
 local Players            = game:GetService("Players")
@@ -2257,18 +2264,18 @@ local function enterUnderground(myId)
 end
 
 -- ความสูงพื้นผิวจริงที่ (x,z) โดยข้ามหลังคาที่อยู่สูงกว่า (คืน nil ถ้าไม่ใช่พื้นราบที่ใช้ได้ เช่นน้ำลึก)
-local function surfaceGroundAt(x, z, yRef)
-	local ex = table.clone(rayParams.FilterDescendantsInstances)
+local function surfaceGroundAt(x, z, yRef, exList)
+	local ex = table.clone(exList or rayParams.FilterDescendantsInstances)
 	local rp = RaycastParams.new()
 	rp.FilterType = Enum.RaycastFilterType.Exclude
 	rp.RespectCanCollide = true
 	rp.IgnoreWater = true
 	for _ = 1, 5 do
 		rp.FilterDescendantsInstances = ex
-		local r = Workspace:Raycast(Vector3.new(x, yRef + 60, z), Vector3.new(0, -140, 0), rp)
+		local r = Workspace:Raycast(Vector3.new(x, yRef + 80, z), Vector3.new(0, -170, 0), rp)
 		if not r then return nil end
 		local y = r.Position.Y
-		if y < yRef - 12 then return nil end
+		if y < yRef - 22 then return nil end
 		if y <= yRef + 5 and r.Normal.Y >= 0.55 then return y end
 		ex[#ex + 1] = r.Instance -- หลังคา/สิ่งที่สูงเกิน: ข้ามไปดูชั้นล่าง
 	end
@@ -2285,7 +2292,7 @@ local function findSurfaceSpot(pos, maxR)
 		for i = 0, n - 1 do
 			local a = i * (2 * math.pi / n) + r * 0.31
 			local x, z = pos.X + math.cos(a) * r, pos.Z + math.sin(a) * r
-			local gy = surfaceGroundAt(x, z, pos.Y)
+			local gy = surfaceGroundAt(x, z, math.max(pos.Y, 251))
 			if gy and volumeFree(x, z, gy) then
 				local roof = Workspace:Raycast(Vector3.new(x, gy + V.H + 1, z), Vector3.new(0, 40, 0), rayParams)
 				if not roof then result = Vector3.new(x, gy, z) break end
@@ -2346,6 +2353,18 @@ local function surfaceNow()
 	end
 end
 
+-- หาพื้นจริงที่ (X,Z) ของจุดหมาย (Y ของจุดหมายอาจผิด เช่นจดจากตอนยืนบนพื้นล่องหนใต้ดิน)
+local function realGroundPos(pos)
+	if Workspace.StreamingEnabled then
+		pcall(function() Workspace:RequestStreamAroundAsync(pos, 1.5) end)
+	end
+	local gy = surfaceGroundAt(pos.X, pos.Z, math.max(pos.Y, 251), buildIgnore(getMyVehicle()))
+	if gy and math.abs(gy - pos.Y) > 1.5 then
+		print(("[AutoDrive] ปรับ Y จุดหมาย %.1f -> %.1f (พื้นจริง)"):format(pos.Y, gy))
+	end
+	return gy and Vector3.new(pos.X, gy, pos.Z) or pos
+end
+
 -- ขับรถไป target: ลงใต้ดิน (หลบท่อ/สิ่งกีดขวางใต้ดิน) -> ขึ้นพื้นที่ปลายทาง
 -- ถ้าใต้ดินไปต่อไม่ได้ -> ขึ้นพื้นตรงจุดโล่งนั้น แล้วขับบนพื้นต่อ
 local function carTravel(target, myId)
@@ -2373,6 +2392,7 @@ local function goTo(pos, label, myId, park)
 		return r and flatDist(r.Position, pos) < 7
 	end
 	if near() then return true end
+	pos = realGroundPos(pos) -- ใช้ Y พื้นจริงของจุดหมาย (XZ เท่าเดิม)
 
 	local mode, res = BOT.Move, "failed"
 	if mode == "car" then
@@ -3140,4 +3160,4 @@ genv.__AutoDriveUI = {
 	end,
 }
 
-print("[FishBot] Loaded ✓ v3.2 (ตกปลา + ขาย + ATM + ซื้อเหยื่อ/เบ็ด + หลบโหด + ยกรถข้ามรั้ว + ขับใต้ดินหลบท่อ)")
+print("[FishBot] Loaded ✓ v3.3 (ตกปลา + ขาย + ATM + ซื้อเหยื่อ/เบ็ด + หลบโหด + ยกรถข้ามรั้ว + ขับใต้ดินหลบท่อ)")
