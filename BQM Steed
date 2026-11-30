@@ -1,4 +1,4 @@
---[[ FISHING BOT + AUTO DRIVE/WALK  (WindUI)  v3.3 "หลบโหด + ยกรถข้ามรั้ว + ขับใต้ดินหลบท่อ"
+--[[ FISHING BOT + AUTO DRIVE/WALK  (WindUI)  v3.4 "หลบโหด + ยกรถข้ามรั้ว + ขับใต้ดิน + ตกปลาใต้ดิน"
   ลำดับการทำงาน:
    1) เลือกโซนตกปลา -> ไปโซน -> ตกจนกระเป๋าเต็ม (ค่าเริ่มต้น 17 ช่อง)
    2) ไปขายที่ (-253.75, 255.99, 380.44) ด้วย sell_fish ALL
@@ -41,6 +41,13 @@
      ไปจอดที่แผ่นใต้ดินระดับ ~240 แทน
    - ใหม่: ก่อนไปทุกครั้ง หาพื้นจริงตรง (X,Z) ของจุดหมายด้วย raycast จากฟ้า (ข้ามหลังคา) แล้วใช้ Y พื้นจริงแทน
    - ใหม่: ตอนขึ้นพื้นใช้ช่วงอ้างอิงกว้างขึ้น (ไม่ใช้ Y ของจุดหมายที่อาจผิดเป็นตัวตัดสิน)
+
+  v3.4 — "ตกปลาใต้ดิน": จุดตกปลาคือพิกัดที่ยืนบนพื้นล่องหนใต้ดิน (Y=240) อยู่แล้ว
+   - โหมดขับรถ + ขับใต้ดิน: ไปถึงจุดตกปลาแล้ว "ไม่ขึ้นบก" -> จอดรถใต้ดินที่จุดนั้น -> ลงรถ -> ยืนบนพื้นล่องหนแล้วตกปลาเลย
+   - พื้นล่องหนค้างไว้ระหว่างตกปลา (รถไม่ตก ตัวละครไม่ตก) ไปขาย/ATM/ซื้อของ -> ขึ้นรถใต้ดิน ขับต่อ แล้วขึ้นพื้นที่ปลายทางตามเดิม
+   - หยุดสคริปต์/ปุ่ม "ขึ้นพื้น" -> ย้ายทั้งรถและตัวละครขึ้นพื้นที่โล่ง (ไม่ทิ้งตัวละครตกใต้แมพตอนลบพื้นล่องหน)
+   - ใต้ดินไม่นับ Mesh ทะเลสาบ (ชื่อมี lake) เป็นสิ่งกีดขวาง (เป็นปริมาตรน้ำ ไม่ใช่ของแข็ง)
+   - เปิด/ปิดได้ที่แท็บรถ: "จอดใต้ดินที่จุดตกปลา" (ปิด = ขึ้นบกที่จุดตกปลาเหมือน v3.3)
 ]]
 
 local Players            = game:GetService("Players")
@@ -122,6 +129,7 @@ CONFIG.UnderEntry   = Vector3.new(60.10, 248.02, -131.64)     -- จุดวา
 CONFIG.UnderAtEntry = false                                   -- false = ลงใต้ดินตรงที่ขึ้นรถได้เลย / true = วาร์ปไปจุดเริ่มก่อนลง
 CONFIG.UnderSmooth  = true                                    -- สไลด์ลง/ขึ้นนุ่ม ๆ (กันเช็ค teleport)
 CONFIG.UnderSlideT  = 0.45                                    -- เวลาสไลด์ (วินาที)
+CONFIG.UnderStay    = true                                    -- จุดตกปลา: จอดรถใต้ดินแล้วยืนตกปลาบนพื้นล่องหน (ไม่ขึ้นบก)
 
 -- สถานะ
 local selectedName = pointNames[1]
@@ -604,8 +612,10 @@ local function volumeFree(x, z, floorY, dir)
 				Nav.lastBlock = p
 				return false
 			end
+			-- ใต้ดิน: Mesh ทะเลสาบ (ชื่อมี lake) คือปริมาตรน้ำ ไม่ใช่ของแข็ง -> ไม่นับ
+			local skipLake = Nav.under and string.find(string.lower(p.Name), "lake", 1, true) ~= nil
 			-- ชิ้นเตี้ยพอ -> ยกรถข้ามได้ (ระดับความสูงจัดการตอนวิ่ง)
-			if not (lift and (partTop(p) - floorY) <= liftMax) then
+			if not skipLake and not (lift and (partTop(p) - floorY) <= liftMax) then
 				local sz = p.Size
 				if math.max(sz.X, sz.Y, sz.Z) < 6 then Nav.lastBlock = p return false end
 				-- บล็อกทึบ (Hitbox/Blocker/กำแพง) ที่ทับกล่องอยู่ = ชนแน่นอน
@@ -2324,6 +2334,7 @@ local function exitUnderground(pos, myId)
 			if gy < pos.Y - 6 then gy = pos.Y end -- จุดบนน้ำ/ท่าเรือ: ใช้ Y ที่กำหนด กันไปโผล่พื้นทะเล
 		end
 		local goal = CFrame.new(gx, gy + hoverNow(), gz) * piv.Rotation
+		local seated = isSeatedIn(v)
 		if CONFIG.UnderSmooth then
 			local start = CFrame.new(gx, piv.Position.Y, gz) * piv.Rotation
 			v:PivotTo(start)
@@ -2331,6 +2342,13 @@ local function exitUnderground(pos, myId)
 		else
 			v:PivotTo(goal)
 			zeroVelocity(collectRoots(v))
+		end
+		-- ตัวละครยืนอยู่บนพื้นล่องหน (ไม่ได้นั่งรถ): ย้ายขึ้นมาข้างรถ ก่อนลบพื้น ไม่งั้นตกใต้แมพ
+		local char = player.Character
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hrp and not seated then
+			hrp.CFrame = goal * CFrame.new(5, 3, 0)
+			hrp.AssemblyLinearVelocity = Vector3.zero
 		end
 	end
 	removeUnderFloor()
@@ -2367,32 +2385,48 @@ end
 
 -- ขับรถไป target: ลงใต้ดิน (หลบท่อ/สิ่งกีดขวางใต้ดิน) -> ขึ้นพื้นที่ปลายทาง
 -- ถ้าใต้ดินไปต่อไม่ได้ -> ขึ้นพื้นตรงจุดโล่งนั้น แล้วขับบนพื้นต่อ
-local function carTravel(target, myId)
+-- stay = true (จุดตกปลา): ถึงแล้วจอดใต้ดินเลย ไม่ขึ้นบก (ยืนตกปลาบนพื้นล่องหน)
+local function carTravel(target, myId, stay)
 	if CONFIG.UnderDrive and enterUnderground(myId) then
 		local res = moveTo(target, false, myId)
 		if res == "arrived" then
-			exitUnderground(target, myId)
+			if not stay then exitUnderground(target, myId) end
 			return res
 		end
 		local v = getMyVehicle()
 		local pp = v and v:GetPivot().Position or target
-		exitUnderground(Vector3.new(pp.X, target.Y, pp.Z), myId)
+		exitUnderground(Vector3.new(pp.X, math.max(target.Y, 251), pp.Z), myId)
 		if res == "stopped" then return res end
 		notify("ใต้ดินไปต่อไม่ได้ (" .. tostring(res) .. ") ขึ้นพื้นแล้วขับต่อ")
-		return moveTo(target, false, myId)
+		return moveTo(realGroundPos(target), false, myId)
 	end
 	return moveTo(target, false, myId)
 end
 
 -- park = true: (ใช้ตอนไปร้านซื้อเหยื่อ/เบ็ด) ถ้าเดินทางด้วยรถ ให้จอดหน้าประตูแล้วลงเดินเข้าไป
-local function goTo(pos, label, myId, park)
+local function goTo(pos, label, myId, park, stayZone)
 	BOT.State = "เดินทางไป " .. label
+	-- จุดตกปลา + ขับรถ + ขับใต้ดิน: จอดใต้ดินที่พิกัดนี้เลย (ไม่ขึ้นบก ไม่แก้ Y)
+	local stay = stayZone and BOT.Move == "car" and CONFIG.UnderDrive and CONFIG.UnderStay
 	local function near()
 		local r = root()
-		return r and flatDist(r.Position, pos) < 7
+		if not r or flatDist(r.Position, pos) >= 7 then return false end
+		if stay then
+			-- อยู่ใต้ดินที่ระดับพื้นล่องหน (หรือขึ้นบกเพราะใต้ดินไม่ได้) ก็ถือว่าถึง
+			return (not Nav.under) or math.abs(r.Position.Y - (CONFIG.UnderY + 3.3)) < 8
+		end
+		return not Nav.under -- ยังอยู่ใต้ดิน = ยังไม่ได้ขึ้นพื้นที่จุดหมาย
 	end
 	if near() then return true end
-	pos = realGroundPos(pos) -- ใช้ Y พื้นจริงของจุดหมาย (XZ เท่าเดิม)
+	-- Nav.under ค้างแต่รถอยู่บนพื้นจริง (เช่นสปอนใหม่) -> รีเซ็ตสถานะใต้ดิน
+	if Nav.under then
+		local cv = getMyVehicle()
+		if cv and cv:GetPivot().Position.Y > CONFIG.UnderY + hoverNow() + 25 then
+			Nav.under = false
+			removeUnderFloor()
+		end
+	end
+	if not stay then pos = realGroundPos(pos) end -- ใช้ Y พื้นจริงของจุดหมาย (XZ เท่าเดิม)
 
 	local mode, res = BOT.Move, "failed"
 	if mode == "car" then
@@ -2409,7 +2443,7 @@ local function goTo(pos, label, myId, park)
 					print("[AutoDrive] ไม่พบประตูใกล้ " .. label .. " จะขับเข้าใกล้ที่สุดแล้วลงเดิน")
 				end
 			end
-			res = carTravel(spot or pos, myId)
+			res = carTravel(spot or pos, myId, stay)
 			exitSeat()
 		else
 			res = "nocar"
@@ -2728,7 +2762,7 @@ local function botMain(myId)
 		if not getRod() then notify("ไม่มีคันเบ็ดในกระเป๋า") break end
 
 		-- 4) ไปโซนที่เลือก (ที่เดิม) แล้วตกต่อ
-		if not goTo(zone.pos, zone.name, myId) then break end
+		if not goTo(zone.pos, zone.name, myId, false, true) then break end
 		local r = fishLoop(zone, myId)
 		if r == "norod" then notify("ไม่มีคันเบ็ดในกระเป๋า") break end
 		if r == "nowater" then notify("หาจุดโยนเบ็ด (น้ำ) ไม่เจอที่ " .. zone.name) break end
@@ -2763,7 +2797,7 @@ local function runAsync(fn)
 			BOT.State = "ว่าง"
 			if autoToggle then pcall(function() autoToggle:Set(false) end) end
 		end
-		if Nav.under then pcall(surfaceNow) end -- กันค้างใต้ดินเมื่อหยุด/error
+		if not ok and Nav.under then pcall(surfaceNow) end -- error: กันค้างใต้ดิน (จบปกติที่จุดตกปลา = ค้างใต้ดินไว้ตามตั้งใจ)
 		restoreChar()
 		setAnchor(false)
 		busy = false
@@ -2774,7 +2808,10 @@ local function startBot()
 	if BOT.Running then return end
 	BOT.Running = true
 	BOT.RodBlocked = nil
-	runAsync(botMain)
+	runAsync(function(myId)
+		botMain(myId)
+		if Nav.under then pcall(surfaceNow) end -- บอทจบ/หยุด: ขึ้นพื้น (ย้ายทั้งรถและตัวละคร)
+	end)
 end
 local function stopBot(skipSurface)
 	BOT.Running = false
@@ -2785,7 +2822,13 @@ local function stopBot(skipSurface)
 	restoreChar()
 	setAnchor(false)
 	-- ถ้าไม่มีงานรันอยู่แล้วรถยังค้างใต้ดิน (เช่นกดลงเอง) -> ขึ้นพื้น
-	if not skipSurface and Nav.under and not busy then task.spawn(function() pcall(surfaceNow) end) end
+	if not skipSurface and Nav.under then
+		task.spawn(function()
+			local t0 = os.clock()
+			while busy and os.clock() - t0 < 6 do task.wait(0.1) end
+			if Nav.under then pcall(surfaceNow) end
+		end)
+	end
 end
 
 ------------------------------------------------------------
@@ -3008,6 +3051,11 @@ TabCar:Toggle({
 	Value = CONFIG.UnderDrive,
 	Callback = function(s) CONFIG.UnderDrive = s end,
 })
+TabCar:Toggle({
+	Title = "จุดตกปลา: จอดรถใต้ดิน ลงยืนตกบนพื้นล่องหน (ไม่ขึ้นบก)",
+	Value = CONFIG.UnderStay,
+	Callback = function(s) CONFIG.UnderStay = s end,
+})
 TabCar:Slider({
 	Title = "ระดับ Y ใต้ดิน (240 = ใต้พื้นเล็กน้อย)",
 	Step = 0.5,
@@ -3070,7 +3118,7 @@ TabMan:Button({
 			if autoToggle then pcall(function() autoToggle:Set(false) end) end
 		end
 		runAsync(function(myId)
-			if goTo(p.pos, p.name, myId, p.pos == BAIT_POS) then notify("ถึง " .. p.name .. " แล้ว") end
+			if goTo(p.pos, p.name, myId, p.pos == BAIT_POS, p.kind == "zone") then notify("ถึง " .. p.name .. " แล้ว") end
 		end)
 	end,
 })
@@ -3160,4 +3208,4 @@ genv.__AutoDriveUI = {
 	end,
 }
 
-print("[FishBot] Loaded ✓ v3.3 (ตกปลา + ขาย + ATM + ซื้อเหยื่อ/เบ็ด + หลบโหด + ยกรถข้ามรั้ว + ขับใต้ดินหลบท่อ)")
+print("[FishBot] Loaded ✓ v3.4 (ตกปลา + ขาย + ATM + ซื้อเหยื่อ/เบ็ด + หลบโหด + ยกรถข้ามรั้ว + ขับใต้ดินหลบท่อ)")
