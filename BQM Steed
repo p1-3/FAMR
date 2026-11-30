@@ -1,5 +1,5 @@
---[[ FISHING BOT + AUTO DRIVE/WALK  (WindUI)
-  ลำดับการทำงาน (ตามสเปกในไฟล์):
+--[[ FISHING BOT + AUTO DRIVE/WALK  (WindUI)  v3 "หลบโหด + ยกรถข้ามรั้ว"
+  ลำดับการทำงาน:
    1) เลือกโซนตกปลา -> ไปโซน -> ตกจนกระเป๋าเต็ม (ค่าเริ่มต้น 17 ช่อง)
    2) ไปขายที่ (-253.75, 255.99, 380.44) ด้วย sell_fish ALL
    3) ขายเสร็จดูเหยื่อ/เบ็ด: ยังมี -> กลับไปตกโซนเดิม
@@ -8,12 +8,18 @@
             -> กลับไปโซนที่เลือก
    4) เลือกวิธีเคลื่อนที่ได้: เดินเท้า(A* หลบสิ่งกีดขวาง) / รถ / Tween ตรง / เดินปกติ(Fast Walk 50)
    5) รถ: เลือกรถในตัว (ชื่อโมเดล = <ชื่อเรา>_<รหัสรถ>) สปอนผ่าน HurricaneAction
-  ส่วนหลบสิ่งกีดขวางใช้ engine v2 เดิมจากไฟล์ของคุณ
 
-  แก้ไขรอบนี้:
-   - รถ: ประตูทุกบานถือเป็น "กำแพง" (ไม่ทะลุ แม้ประตูจะ CanCollide=false)  / เดินเท้ายังทะลุประตูบ้านได้เหมือนเดิม
-   - ไปซื้อเหยื่อ/เบ็ดด้วยรถ: ขับไปจอดหน้าประตูร้าน -> ลงรถ -> เดินเข้าไปซื้อ
-   - ซื้อเบ็ด: ใช้รีโมท ShopAction "buy" ตัวเดียวกับเหยื่อ, เลือกเบ็ดได้ใน UI, ถ้ามีเบ็ดนั้นในตัวแล้วจะไม่ซื้อ
+  แก้ไขรอบนี้ (v3) — แก้อาการรถติดที่ Map.Tiles.UnassignedTile.Filler3.Exterior / Garagedoor.Backing:
+   - สาเหตุจากไฟล์ dump: Filler3 คือคอกปิดทึบ (กว้าง ~117 x ลึก ~51 สูง 15-20) ผนัง+ประตูโรงรถบางแผ่น (Backing หนา 0.22)
+     แต่เดิมเช็กชนด้วยกล่อง "สี่เหลี่ยมจัตุรัส" รัศมี R ซึ่งสั้นกว่าครึ่งความยาวรถ -> หัว/ท้ายรถแยงเข้ากำแพงตอนเข้าใกล้
+   - ใหม่: เช็กชนด้วยกล่องตามรูปร่างรถจริง (กว้าง x ยาว หมุนตามทิศทางที่วิ่ง) ทั้งตอนวางแผนและตอนวิ่ง
+   - ใหม่: ตรวจเส้นทางที่ได้ทุกจุดอีกรอบ ถ้าเจอจุดชน -> ล็อกชิ้นนั้น (และทั้งโมเดลที่เกี่ยวข้อง) เป็นกำแพงถาวร แล้ววางแผนใหม่
+   - ใหม่: Blockcast กวาดตัวรถจริงทุกก้าว (กันชนที่ตรวจไม่เจอ) เจอแล้วยกข้ามถ้าเตี้ย / ไม่งั้นล็อกเป็นกำแพง+วางแผนใหม่
+   - ใหม่: ประตูโรงรถ (Garagedoor) + โมเดลที่อยู่ด้วยกันถูกล็อกเป็นกำแพงถาวรตั้งแต่เริ่ม (ยกข้ามไม่ได้)
+   - ใหม่: ยกรถสูงขึ้นไต่รั้ว/สิ่งกีดขวางเตี้ย (ตั้งความสูงสูงสุดได้ใน UI) — ตัวรถทั้งหัว/ท้าย/ข้างถูกวัดความสูงพื้น
+   - ใหม่: ติดแล้วถอยกลับจุดก่อนหน้า (breadcrumb) + ถ้าเริ่มวิ่งตอนรถฝังในของอยู่ จะขยับออกจุดโล่งก่อน
+   - ใหม่: ค้นหาทางกว้างขึ้น (pad 160-260) เวลาเจออาคาร/กำแพงยาว
+  ส่วนอื่น (ตกปลา/ขาย/ATM/ซื้อเหยื่อ/ซื้อเบ็ด) เหมือนเดิม
 ]]
 
 local Players            = game:GetService("Players")
@@ -71,12 +77,21 @@ local CONFIG = {
 	NavMaxNodes = 3500,
 	Clearance = 0.8,     -- ระยะเผื่อจากสิ่งกีดขวาง
 	ThroughDoors = true, -- ทะลุประตูบ้าน (เฉพาะตอนเดิน) / รถไม่ทะลุเด็ดขาด
-	StuckTime = 2.5,
+	StuckTime = 2.2,
 	Horizon = 300,       -- วางแผนทีละช่วง (studs) ให้แมพ stream ทัน
 	LookAhead = 1.0,     -- มองข้างหน้า (วินาที x ความเร็ว)
-	MinLook = 16,        -- มองข้างหน้าอย่างน้อย (studs)
-	GuardStep = 3,       -- ระยะห่างจุดตรวจตอนมองข้างหน้า
+	MinLook = 18,        -- มองข้างหน้าอย่างน้อย (studs)
+	GuardStep = 2.5,     -- ระยะห่างจุดตรวจตอนมองข้างหน้า
 	ThinSize = 2,        -- ชิ้นที่บางกว่านี้ (เสา/ป้าย/กำแพงบาง) ถือว่าชนทันที
+
+	-- ===== ใหม่ v3 =====
+	LiftEnabled = true,  -- รถ: ยกตัวข้ามรั้ว/สิ่งกีดขวางเตี้ย
+	LiftMax = 9,         -- สูงสุดกี่ studs ที่ยอมยกข้าม (นับจากพื้น)
+	LiftClear = 1.5,     -- เผื่อเหนือยอดสิ่งกีดขวางตอนยก
+	HardMode = true,     -- หลบโหด: เช็กรูปร่างรถจริง + Blockcast ทุกก้าว
+	BodyPad = 0.8,       -- ระยะเผื่อรอบตัวรถ (โหมดโหด)
+	CastLow = 1.4,       -- Blockcast: เริ่มวัดสูงจากท้องรถกี่ studs (กันพื้นขรุขระ)
+	AutoEscape = true,   -- ถ้าเริ่มวิ่งตอนฝังในสิ่งกีดขวาง ให้ขยับออกจุดโล่งก่อน
 }
 
 -- สถานะ
@@ -102,6 +117,12 @@ end
 local V = { L = 6, W = 3, H = 5, hover = 3 }
 local yawOffset = 0
 
+local hasBlockcast = false
+do
+	local ok, f = pcall(function() return Workspace.Blockcast end)
+	hasBlockcast = ok and f ~= nil
+end
+
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
 rayParams.IgnoreWater = true
@@ -114,10 +135,15 @@ local Nav = {
 	doorOverlap = OverlapParams.new(), -- ตรวจเฉพาะ "ประตู" (ไม่สน CanCollide) ใช้ตอนรถ
 	doorWalls = false,                 -- true = ประตูคือกำแพง
 	virtual = {},   -- สิ่งกีดขวางเสมือน (จุดที่เคยติดแต่ตรวจไม่เจอ)
+	hard = setmetatable({}, { __mode = "k" }), -- ชิ้นที่ล็อกเป็นกำแพงถาวร (ห้ามยกข้าม/ห้ามถือว่าโล่ง)
+	hardN = 0,
+	lift = false,   -- เปิดยกข้ามสิ่งกีดขวางเตี้ยในทริปนี้ (รถเท่านั้น)
+	relaxed = false,-- true = ยอมผ่อนการเช็กรูปร่างรถ (ใช้เมื่อวางแผนแบบโหดแล้วไม่มีทาง)
+	lastBlock = nil,
 }
 Nav.overlap.FilterType = Enum.RaycastFilterType.Exclude
 Nav.overlap.RespectCanCollide = true
-Nav.overlap.MaxParts = 64
+Nav.overlap.MaxParts = 96
 Nav.inc.FilterType = Enum.RaycastFilterType.Include
 Nav.inc.RespectCanCollide = true
 Nav.inc.IgnoreWater = true
@@ -138,6 +164,30 @@ local function signedAngle(a, b) return math.atan2(a:Cross(b).Y, a:Dot(b)) end
 local function turnToward(cur, want, maxAng)
 	local ang = math.clamp(signedAngle(cur, want), -maxAng, maxAng)
 	return rotY(cur, ang).Unit
+end
+
+-- ยอดสูงสุด (Y) ของชิ้นส่วน (AABB ของชิ้นที่หมุนแล้ว)
+local function partTop(p)
+	local cf, s = p.CFrame, p.Size
+	local ey = (math.abs(cf.RightVector.Y) * s.X + math.abs(cf.UpVector.Y) * s.Y + math.abs(cf.LookVector.Y) * s.Z) * 0.5
+	return cf.Position.Y + ey
+end
+
+-- ล็อกชิ้นนี้ (+ทั้งโมเดลเล็ก ๆ ที่มันอยู่ เช่น Garagedoor -> Exterior) เป็นกำแพงถาวร
+local function markHard(inst)
+	if not inst or not inst:IsA("BasePart") then return end
+	Nav.hard[inst] = true
+	local m = inst:FindFirstAncestorWhichIsA("Model")
+	for _ = 1, 2 do
+		if not m or m == Workspace or m.Name == "Tiles" or m.Name == "Map" then break end
+		local ds = m:GetDescendants()
+		if #ds > 220 then break end
+		for _, d in ipairs(ds) do
+			if d:IsA("BasePart") and d.CanCollide then Nav.hard[d] = true end
+		end
+		m = m:FindFirstAncestorWhichIsA("Model")
+	end
+	Nav.hardN += 1
 end
 
 local function getSeat()
@@ -283,7 +333,7 @@ end
 -- ประตูบ้านจริง (DoorSystem / InteriorDoor / DoorCollisionPart)
 --   * เดินเท้า: ทะลุได้ (ถ้าเปิด ThroughDoors)
 --   * รถ: ถือเป็นกำแพงเสมอ (ไม่สน CanCollide)
--- ประตูโรงรถ / CemeteryGate / ElevatorShaftGate / ตู้เซฟ ไม่อยู่ในชุดนี้ (เป็นสิ่งกีดขวางปกติ)
+-- ประตูโรงรถ "Garagedoor" ถูกล็อกเป็นกำแพงถาวร (Nav.hard) พร้อมโมเดลที่อยู่ด้วยกัน
 local doorSet, doorOuter, doorList, doorScanT = {}, {}, {}, -1000
 local activeDoors = nil   -- ตั้งค่าเฉพาะตอนเดิน
 local DOOR_MODELS = { DoorSystem = true, InteriorDoor = true }
@@ -302,6 +352,10 @@ local function scanDoors(force)
 						if d.Name == "DoorSystem" then outer[c] = true end
 					end
 				end
+			elseif d.Name == "Garagedoor" then
+				-- ประตูโรงรถ + โมเดลที่ครอบ (เช่น Filler3.Exterior) = กำแพงถาวร
+				local first = d:FindFirstChildWhichIsA("BasePart", true)
+				if first then markHard(first) end
 			end
 		elseif d:IsA("BasePart") and d.Name == "DoorCollisionPart" then
 			set[d] = true
@@ -362,9 +416,10 @@ local function prepareVehicle(vehicle)
 
 	ignoreProvider = function() return buildIgnore(vehicle) end
 	refreshIgnore()
-	Nav.R0 = math.clamp(math.max(V.W * 0.5, V.L * 0.25) + CONFIG.Clearance, 1.5, 6)
+	Nav.R0 = math.clamp(math.max(V.W * 0.5, V.L * 0.3) + CONFIG.Clearance, 1.5, 7)
 	Nav.Rmin = math.clamp(V.W * 0.5 + 0.2, 1.2, Nav.R0)
 	Nav.R = Nav.R0
+	Nav.lift = CONFIG.LiftEnabled
 
 	local g0 = Workspace:Raycast(pivot.Position + Vector3.new(0, 3, 0), Vector3.new(0, -300, 0), rayParams)
 	local rayH = g0 and (pivot.Position.Y - g0.Position.Y) or nil
@@ -395,6 +450,7 @@ local function prepareFoot()
 	Nav.R0 = math.clamp(0.8 + CONFIG.Clearance, 1.3, 4)
 	Nav.Rmin = 1.25
 	Nav.R = Nav.R0
+	Nav.lift = false
 	local g0 = Workspace:Raycast(hrp.Position, Vector3.new(0, -30, 0), rayParams)
 	V.hover = g0 and math.clamp(hrp.Position.Y - g0.Position.Y, 1.5, 6) or 3
 	yawOffset = 0
@@ -439,67 +495,102 @@ local function isFlatSlab(p)
 	return math.abs(cf.LookVector.Y) > 0.7
 end
 
-local function volumeFree(x, z, floorY)
+-- เช็กว่าตำแหน่ง (x,z) ที่พื้นสูง floorY โล่งพอให้ตัวรถ/ตัวละครอยู่ได้ไหม
+--   dir == nil : กล่องจัตุรัสรัศมี Nav.R (ใช้ตอน A* ค้นหาทาง)
+--   dir ~= nil : กล่องรูปร่างรถจริง (กว้าง x ยาว หมุนตามทิศ dir) + BodyPad  (ใช้ตรวจเส้นทาง/มองข้างหน้า)
+--   ถ้า Nav.lift เปิด: ชิ้นที่ยอดสูงจากพื้นไม่เกิน LiftMax ถือว่า "ยกข้ามได้" (ยกเว้นชิ้นที่ล็อกเป็นกำแพง)
+local function volumeFree(x, z, floorY, dir)
+	Nav.lastBlock = nil
 	if virtualBlocked(x, z) then return false end
 	local R = Nav.R
+	local flat = dir and flatUnit(dir) or nil
+	local ax, az = R, R
+	if flat then
+		ax = V.W * 0.5 + CONFIG.BodyPad
+		az = V.L * 0.5 + CONFIG.BodyPad
+	end
 
 	-- ประตู = กำแพง (รถ): เช็กด้วยชุดประตูโดยเฉพาะ ไม่สนว่าประตู CanCollide อยู่หรือไม่
 	if Nav.doorWalls then
 		local dLow = floorY + 0.4
 		local dHigh = floorY + math.max(V.H, CONFIG.MaxStep + 1.5)
-		local dcf = CFrame.new(x, (dLow + dHigh) * 0.5, z)
-		local dparts = Workspace:GetPartBoundsInBox(dcf, Vector3.new(R * 2, dHigh - dLow, R * 2), Nav.doorOverlap)
-		if #dparts > 0 then return false end
+		local dc = Vector3.new(x, (dLow + dHigh) * 0.5, z)
+		local dcf = flat and CFrame.lookAt(dc, dc + flat) or CFrame.new(dc)
+		local dparts = Workspace:GetPartBoundsInBox(dcf, Vector3.new(ax * 2, dHigh - dLow, az * 2), Nav.doorOverlap)
+		if #dparts > 0 then
+			Nav.lastBlock = dparts[1]
+			return false
+		end
 	end
 
 	local yLow = floorY + CONFIG.MaxStep
 	local yHigh = floorY + math.max(V.H, CONFIG.MaxStep + 1.5)
 	local hBox = yHigh - yLow
 	local ymid = (yLow + yHigh) * 0.5
-	local cf = CFrame.new(x, ymid, z)
-	local parts = Workspace:GetPartBoundsInBox(cf, Vector3.new(R * 2, hBox, R * 2), Nav.overlap)
+	local center = Vector3.new(x, ymid, z)
+	local cf = flat and CFrame.lookAt(center, center + flat) or CFrame.new(center)
+	local parts = Workspace:GetPartBoundsInBox(cf, Vector3.new(ax * 2, hBox, az * 2), Nav.overlap)
 	if #parts == 0 then return true end
 
 	local doors = activeDoors
+	local lift = Nav.lift
+	local liftMax = CONFIG.LiftMax
 	local big
 	for _, p in ipairs(parts) do
 		if not (doors and doors[p]) then
-			local sz = p.Size
-			if math.max(sz.X, sz.Y, sz.Z) < 6 then return false end
-			-- บล็อกทึบ (Hitbox/Blocker/กำแพง) ที่ทับกล่องอยู่ = ชนแน่นอน
-			if p.ClassName == "Part" and p.Shape == Enum.PartType.Block then return false end
-			-- เสา/ป้าย/กำแพงบางที่ไม่ใช่พื้น = ชน
-			if math.min(sz.X, sz.Y, sz.Z) < CONFIG.ThinSize and not isFlatSlab(p) then return false end
-			if not big then big = {} end
-			big[#big + 1] = p
+			-- ชิ้นที่ล็อกเป็นกำแพงถาวร: ห้ามผ่านเด็ดขาด (ไม่ว่าเตี้ยแค่ไหน)
+			if Nav.hard[p] then
+				Nav.lastBlock = p
+				return false
+			end
+			-- ชิ้นเตี้ยพอ -> ยกรถข้ามได้ (ระดับความสูงจัดการตอนวิ่ง)
+			if not (lift and (partTop(p) - floorY) <= liftMax) then
+				local sz = p.Size
+				if math.max(sz.X, sz.Y, sz.Z) < 6 then Nav.lastBlock = p return false end
+				-- บล็อกทึบ (Hitbox/Blocker/กำแพง) ที่ทับกล่องอยู่ = ชนแน่นอน
+				if p.ClassName == "Part" and p.Shape == Enum.PartType.Block then Nav.lastBlock = p return false end
+				-- เสา/ป้าย/กำแพงบางที่ไม่ใช่พื้น = ชน
+				if math.min(sz.X, sz.Y, sz.Z) < CONFIG.ThinSize and not isFlatSlab(p) then Nav.lastBlock = p return false end
+				if not big then big = {} end
+				big[#big + 1] = p
+			end
 		end
 	end
 	if not big then return true end
 
-	-- ชิ้นใหญ่รูปทรงซับซ้อน (Mesh/Union) ใช้ raycast ตรวจแบบละเอียด
+	-- ชิ้นใหญ่รูปทรงซับซ้อน (Mesh/Union) ใช้ raycast ตรวจแบบละเอียด (คิดในพิกัดของกล่อง)
 	Nav.inc.FilterDescendantsInstances = big
-	local function hit(ox, oy, oz, dx, dy, dz)
-		return Workspace:Raycast(Vector3.new(ox, oy, oz), Vector3.new(dx, dy, dz), Nav.inc) ~= nil
+	local function hit(lx, ly, lz, dx, dy, dz)
+		local o = cf:PointToWorldSpace(Vector3.new(lx, ly, lz))
+		local d = cf:VectorToWorldSpace(Vector3.new(dx, dy, dz))
+		return Workspace:Raycast(o, d, Nav.inc) ~= nil
 	end
-	for _, y in ipairs({ yLow + 0.3, yHigh - 0.3 }) do
+	local yLo, yHi = -hBox * 0.5 + 0.3, hBox * 0.5 - 0.3
+	for _, ly in ipairs({ yLo, yHi }) do
 		for i = 0, 7 do
 			local a = i * (math.pi / 4)
-			local dx, dz = math.cos(a), math.sin(a)
-			if hit(x, y, z, dx * R, 0, dz * R) then return false end
-			if hit(x + dx * R, y, z + dz * R, -dx * R, 0, -dz * R) then return false end
+			local cx, cz = math.cos(a) * ax, math.sin(a) * az
+			if hit(0, ly, 0, cx, 0, cz) or hit(cx, ly, cz, -cx, 0, -cz) then
+				Nav.lastBlock = big[1]
+				return false
+			end
 		end
 	end
-	local R2 = R * 2
-	for _, y in ipairs({ yLow + 0.3, ymid, yHigh - 0.3 }) do
-		if hit(x - R, y, z - R, R2, 0, 0) or hit(x - R, y, z + R, R2, 0, 0)
-			or hit(x - R, y, z - R, 0, 0, R2) or hit(x + R, y, z - R, 0, 0, R2) then
+	local ax2, az2 = ax * 2, az * 2
+	for _, ly in ipairs({ yLo, 0, yHi }) do
+		if hit(-ax, ly, -az, ax2, 0, 0) or hit(-ax, ly, az, ax2, 0, 0)
+			or hit(-ax, ly, -az, 0, 0, az2) or hit(ax, ly, -az, 0, 0, az2) then
+			Nav.lastBlock = big[1]
 			return false
 		end
 	end
-	local g = R * 0.5
+	local gx, gz = ax * 0.5, az * 0.5
 	for i = -2, 2 do
 		for j = -2, 2 do
-			if hit(x + i * g, yHigh, z + j * g, 0, -hBox, 0) then return false end
+			if hit(i * gx, hBox * 0.5, j * gz, 0, -hBox, 0) then
+				Nav.lastBlock = big[1]
+				return false
+			end
 		end
 	end
 	return true
@@ -687,15 +778,17 @@ local function planDetour(a, b, allowPartial, abort, wide)
 	local dist = flatDist(a, b)
 	local tries
 	if wide then
-		-- ค้นหากว้างขึ้น เมื่อค้นแคบ ๆ แล้วไม่เจอทาง (เช่น กำแพงยาว/อาคารใหญ่)
+		-- ค้นหากว้างขึ้น เมื่อค้นแคบ ๆ แล้วไม่เจอทาง (เช่น กำแพงยาว/อาคารใหญ่ อย่าง Filler3)
 		tries = {
 			{ pad = 100, cell = math.max(cell, 3), nodes = CONFIG.NavMaxNodes * 3 },
 			{ pad = 180, cell = math.max(cell, 5), nodes = CONFIG.NavMaxNodes * 4 },
+			{ pad = 260, cell = math.max(cell, 8), nodes = CONFIG.NavMaxNodes * 5 },
 		}
 	elseif dist > 150 then
 		tries = {
 			{ pad = 40, cell = math.max(cell, 3.5), nodes = CONFIG.NavMaxNodes * 2 },
 			{ pad = 90, cell = math.max(cell, 5), nodes = CONFIG.NavMaxNodes * 2 },
+			{ pad = 160, cell = math.max(cell, 7), nodes = CONFIG.NavMaxNodes * 3 },
 		}
 	else
 		tries = {
@@ -930,6 +1023,70 @@ local function finalizePath(points)
 	return buildPath(pts)
 end
 
+local function useOriented()
+	return CONFIG.HardMode and not isFoot and not Nav.relaxed
+end
+
+-- ตรวจเส้นทางทุก ๆ 2 studs ด้วยกล่องรูปร่างรถจริง (หมุนตามทิศ) -> คืน s, ตำแหน่ง, ชิ้นที่ชน (nil = ผ่านหมด)
+local function validatePath(path)
+	if not useOriented() then return nil end
+	local lastY = path.pts[1].Y
+	local s = 4
+	while s < path.len - 1 do
+		local p, dir = pathAt(path, s)
+		local f = floorAt(p.X, p.Z, lastY)
+		if f then
+			if not volumeFree(p.X, p.Z, f, dir) then
+				return s, p, Nav.lastBlock
+			end
+			lastY = f
+		end
+		s += 2
+	end
+	return nil
+end
+
+-- หาจุดโล่งใกล้ที่สุด (ใช้ตอนรถฝังอยู่ในของ)
+local function nearestFree(from, maxR)
+	local saved = Nav.R
+	Nav.R = Nav.Rmin
+	for r = 2, maxR, 2 do
+		for i = 0, 11 do
+			local a = i * math.pi / 6 + r * 0.37
+			local x, z = from.X + math.cos(a) * r, from.Z + math.sin(a) * r
+			local f = floorAt(x, z, from.Y)
+			if f and volumeFree(x, z, f) then
+				Nav.R = saved
+				return Vector3.new(x, f, z)
+			end
+		end
+	end
+	Nav.R = saved
+	return nil
+end
+
+-- ติดจริงแต่ตรวจไม่เจอ: ยิง ray ไปข้างหน้าเป็นพัด แล้วล็อกชิ้นที่เจอเป็นกำแพงถาวร
+local function markHardAhead(pos, dir)
+	if not dir then return 0 end
+	local base = flatUnit(dir)
+	if not base then return 0 end
+	local fl = floorAt(pos.X, pos.Z, pos.Y) or (pos.Y - hoverNow())
+	local reach = V.L * 0.5 + 4
+	local n = 0
+	for _, ang in ipairs({ 0, 0.35, -0.35, 0.7, -0.7 }) do
+		local d = rotY(base, ang)
+		for _, h in ipairs({ 1.8, 3.5 }) do
+			local r = Workspace:Raycast(Vector3.new(pos.X, fl + h, pos.Z), d * reach, rayParams)
+			if r and r.Instance and not Nav.hard[r.Instance] then
+				markHard(r.Instance)
+				print("[AutoDrive] ล็อกกำแพง: " .. r.Instance:GetFullName())
+				n += 1
+			end
+		end
+	end
+	return n
+end
+
 ------------------------------------------------------------
 -- เส้นนำทาง
 ------------------------------------------------------------
@@ -1027,17 +1184,19 @@ end
 local LEAD = 0.05
 
 -- มองไปข้างหน้าตามเส้นทาง คืนระยะที่เจอสิ่งกีดขวางครั้งแรก (nil = โล่ง)
+-- (โหมดโหด: ตรวจด้วยกล่องรูปร่างรถจริงหมุนตามทิศเส้นทาง)
 local function scanAhead(path, s0, dist, y0)
 	local saved = Nav.R
 	Nav.R = math.max(Nav.Rmin, saved * 0.88) -- เผื่อเส้นที่ถูกลดมุมเล็กน้อย จะได้ไม่ตรวจเจอซ้ำเพราะเศษทศนิยม
+	local oriented = useOriented()
 	local lastY, s = y0, s0
 	local sEnd = math.min(s0 + dist, path.len)
 	local blockedAt = nil
 	while s < sEnd do
 		s = math.min(s + CONFIG.GuardStep, sEnd)
-		local p = pathAt(path, s)
+		local p, dir = pathAt(path, s)
 		local f = floorAt(p.X, p.Z, lastY)
-		if not f or not volumeFree(p.X, p.Z, f) then
+		if not f or not volumeFree(p.X, p.Z, f, oriented and dir or nil) then
 			blockedAt = s - s0
 			break
 		end
@@ -1045,6 +1204,55 @@ local function scanAhead(path, s0, dist, y0)
 	end
 	Nav.R = saved
 	return blockedAt
+end
+
+-- ความสูงพื้นใต้จุด (x,z): ถ้าเปิดยก จะนับ "ยอดรั้ว/สิ่งกีดขวางเตี้ย" เป็นพื้นด้วย (เฉพาะที่สูงจากพื้นจริงไม่เกิน LiftMax)
+local function groundCol(x, z, alt)
+	local s = alt + scanUp()
+	local r = Workspace:Raycast(Vector3.new(x, s, z), Vector3.new(0, -3000, 0), rayParams)
+	local g1 = r and r.Position.Y or nil
+	if Nav.lift then
+		local r2 = Workspace:Raycast(Vector3.new(x, s + CONFIG.LiftMax, z), Vector3.new(0, -3000, 0), rayParams)
+		local g2 = r2 and r2.Position.Y or nil
+		if g2 and g1 and g2 > g1 and g2 - g1 <= CONFIG.LiftMax + 0.5 then return g2 end
+		return g1 or g2
+	end
+	return g1
+end
+
+-- ความสูงพื้นสูงสุดใต้ "ตัวรถทั้งคัน" (กลาง/หน้า/หลัง/ซ้าย/ขวา) กันหัว-ท้ายรถแยงรั้ว
+local function groundBody(p, hd, alt, lite)
+	local best = groundCol(p.X, p.Z, alt)
+	if isFoot then return best end
+	local sd = Vector3.new(-hd.Z, 0, hd.X)
+	local hl, hw = V.L * 0.5, V.W * 0.5 + 0.3
+	local offs
+	if lite then
+		offs = { sd * hw, sd * -hw }
+	else
+		offs = { hd * hl, hd * -hl, sd * hw, sd * -hw }
+	end
+	for _, o in ipairs(offs) do
+		local g = groundCol(p.X + o.X, p.Z + o.Z, alt)
+		if g and (not best or g > best) then best = g end
+	end
+	return best
+end
+
+-- กวาดกล่องตัวรถจริงจากตำแหน่งปัจจุบันไปยังก้าวถัดไป (Blockcast)
+local function sweepBlock(fromPos, toPos, heading, hv)
+	if not hasBlockcast then return nil end
+	local h = math.max(V.H - CONFIG.CastLow, 1.5)
+	local center = Vector3.new(fromPos.X, fromPos.Y - hv + CONFIG.CastLow + h * 0.5, fromPos.Z)
+	local hd = Vector3.new(heading.X, 0, heading.Z)
+	if hd.Magnitude < 1e-3 then return nil end
+	hd = hd.Unit
+	local cf = CFrame.lookAt(center, center + hd)
+	local size = Vector3.new(V.W + CONFIG.BodyPad, h, V.L + CONFIG.BodyPad)
+	local dir = (toPos - fromPos) + hd * 0.6
+	local ok, r = pcall(function() return Workspace:Blockcast(cf, size, dir, rayParams) end)
+	if ok then return r end
+	return nil
 end
 
 -- คืนค่า: result, finalCF, extra
@@ -1060,6 +1268,7 @@ local function driveRoute(actor, path, guard, myId, isFinal)
 	local blockedCount, guardT = 0, 0
 	local stuckPos, stuckT = pivot.Position, os.clock()
 	local endGap = isFinal and 1 or math.min(14, path.len * 0.25)
+	local crumbs = {}
 
 	local cfv = Instance.new("CFrameValue")
 	cfv.Value = pivot
@@ -1081,11 +1290,17 @@ local function driveRoute(actor, path, guard, myId, isFinal)
 		local cur = actor.pivot()
 		if (cur.Position - cfv.Value.Position).Magnitude > 20 then result = "replan" break end
 
+		-- breadcrumb: จำตำแหน่งที่เคยผ่านมาไว้ถอยกลับเวลาติด
+		if #crumbs == 0 or (cur.Position - crumbs[#crumbs].Position).Magnitude > 4 then
+			crumbs[#crumbs + 1] = cur
+			if #crumbs > 12 then table.remove(crumbs, 1) end
+		end
+
 		if (cur.Position - stuckPos).Magnitude > 3 then
 			stuckPos, stuckT = cur.Position, now
 		elseif now - stuckT > CONFIG.StuckTime and planS > 5 then
 			local _, tg = pathAt(path, planS)
-			extra = { pos = cur.Position, dir = tg }
+			extra = { pos = cur.Position, dir = tg, back = crumbs[math.max(1, #crumbs - 3)] }
 			result = "stuck"
 			break
 		end
@@ -1124,22 +1339,44 @@ local function driveRoute(actor, path, guard, myId, isFinal)
 		local _, aheadTan = pathAt(path, math.min(nextS + 3, path.len))
 		local newHeading = turnToward(heading, aheadTan, CONFIG.TurnRate * dt)
 
+		-- ===== ความสูง: ยกรถข้ามรั้ว/สิ่งกีดขวาง (วัดทั้งตัวรถ หัว/ท้าย/ข้าง) =====
 		local hv = hoverNow()
-		local margin = isFoot and 0.2 or CONFIG.Margin
-		local function groundAt(p)
-			local r = Workspace:Raycast(Vector3.new(p.X, planAlt + scanUp(), p.Z), Vector3.new(0, -3000, 0), rayParams)
-			return r and r.Position.Y or nil
-		end
-		local gNow = groundAt(np) or (planAlt - hv)
+		local margin = isFoot and 0.2 or (CONFIG.Margin + (Nav.lift and CONFIG.LiftClear or 0))
+		local hl = isFoot and 0 or V.L * 0.5
+		local gNow = groundBody(np, newHeading, planAlt) or (planAlt - hv)
 		local nextAlt = gNow + hv
-		for d = 4, 24, 4 do
+		local lookMax = math.max(24, (Nav.lift and CONFIG.LiftMax or 0) + hl + 6)
+		for d = 3, lookMax, 3 do
 			local p = pathAt(path, math.min(nextS + d, path.len))
-			local g = groundAt(p)
+			local g = groundBody(p, newHeading, planAlt, true)
 			if g then
-				nextAlt = math.max(nextAlt, g + hv + margin - d * CONFIG.ClimbSlope)
+				nextAlt = math.max(nextAlt, g + hv + margin - math.max(d - hl, 0) * CONFIG.ClimbSlope)
 			end
 		end
 		nextAlt = math.max(nextAlt, planAlt - stepDist * CONFIG.DescendSlope, gNow + hv)
+
+		-- ===== Blockcast: กวาดตัวรถจริง กันชนที่ตรวจไม่เจอ =====
+		local sweepBad = false
+		if CONFIG.HardMode and not isFoot then
+			local curPos = cfv.Value.Position
+			for _ = 1, 3 do
+				local nextPos0 = Vector3.new(np.X, nextAlt, np.Z)
+				local r = sweepBlock(curPos, nextPos0, newHeading, hv)
+				if not r or r.Distance < 0.03 or r.Normal.Y >= 0.55 then break end
+				local inst = r.Instance
+				local needAlt = partTop(inst) + hv + CONFIG.LiftClear
+				if Nav.lift and not Nav.hard[inst] and needAlt - (gNow + hv) <= CONFIG.LiftMax + 0.5 and needAlt > nextAlt + 0.05 then
+					nextAlt = needAlt -- เตี้ยพอ: ยกข้าม
+				else
+					markHard(inst)
+					table.insert(Nav.virtual, { x = r.Position.X, z = r.Position.Z, r = math.max(2.5, V.L * 0.3), exp = os.clock() + 80 })
+					print("[AutoDrive] Blockcast ชน: " .. inst:GetFullName())
+					sweepBad = true
+					break
+				end
+			end
+		end
+		if sweepBad then result = "replan" break end
 
 		if isFoot then
 			pitchS = 0
@@ -1190,6 +1427,7 @@ end
 
 -- วางแผนทีละช่วง: คืนค่า path, info, final, unresolved
 -- ลองเผื่อระยะให้แคบลงตามลำดับ ถ้ายังหาทางเลี่ยงไม่ได้ ก็จะไม่ยอมพุ่งทะลุ
+-- v3: หลังได้เส้นทาง ตรวจทุก 2 studs ด้วยกล่องรูปร่างรถจริง ถ้าชน -> ล็อกชิ้นนั้นเป็นกำแพงแล้ววางใหม่ (สูงสุด 4 รอบ)
 local function planWindow(from, stand, abort)
 	local dist = flatDist(from, stand)
 	local final = dist <= CONFIG.Horizon
@@ -1219,18 +1457,38 @@ local function planWindow(from, stand, abort)
 	end
 
 	local bestPath, bestInfo
-	local lastR = nil
-	for _, sc in ipairs({ 1, 0.75, 0.55 }) do
-		Nav.R = math.max(Nav.R0 * sc, Nav.Rmin)
-		if lastR and Nav.R >= lastR - 0.05 then break end
-		lastR = Nav.R
-		local ok, refined, info = pcall(refineRoute, coarse, abort)
-		if abort() then return nil end
-		if ok and refined then
-			local path = finalizePath(refined)
-			if info.unresolved == 0 then return path, info, final, false end
-			if not bestInfo or info.unresolved < bestInfo.unresolved then bestPath, bestInfo = path, info end
+	for attempt = 1, 4 do
+		local lastR = nil
+		local replanned = false
+		for _, sc in ipairs({ 1, 0.75, 0.55 }) do
+			Nav.R = math.max(Nav.R0 * sc, Nav.Rmin)
+			if lastR and Nav.R >= lastR - 0.05 then break end
+			lastR = Nav.R
+			local ok, refined, info = pcall(refineRoute, coarse, abort)
+			if abort() then return nil end
+			if ok and refined then
+				local path = finalizePath(refined)
+				if info.unresolved == 0 then
+					local badS, bp, bpart = validatePath(path)
+					if not badS then return path, info, final, false end
+					if attempt >= 4 then
+						-- วางแผนโหดหลายรอบแล้วยังไม่มีทางสะอาด: ผ่อนการเช็กรูปร่างรถ แล้วลองวิ่งตามเส้นนี้
+						Nav.relaxed = true
+						print("[AutoDrive] หาทางที่ผ่านการตรวจรูปร่างรถไม่ได้ ผ่อนเกณฑ์")
+						return path, info, final, false
+					end
+					if bpart then
+						markHard(bpart)
+						print("[AutoDrive] ตรวจเจอจุดชน ล็อกกำแพง: " .. bpart:GetFullName())
+					end
+					table.insert(Nav.virtual, { x = bp.X, z = bp.Z, r = math.max(2.5, V.L * 0.35), exp = os.clock() + 80 })
+					replanned = true
+					break
+				end
+				if not bestInfo or info.unresolved < bestInfo.unresolved then bestPath, bestInfo = path, info end
+			end
 		end
+		if not replanned then break end
 	end
 	return bestPath, bestInfo, final, true
 end
@@ -1243,6 +1501,7 @@ local function moveTo(target, foot, myId)
 		if not v then return "lost" end
 		prepareVehicle(v)
 	end
+	Nav.relaxed = false
 
 	local abort = function() return runId ~= myId end
 	local fails = 0
@@ -1253,6 +1512,27 @@ local function moveTo(target, foot, myId)
 		local actor = makeActor(foot)
 		if not actor then return "lost" end
 		local pivot = actor.pivot()
+
+		-- ฝังอยู่ในสิ่งกีดขวาง (เช่นติดกำแพง/ประตูโรงรถ) -> ขยับออกจุดโล่งที่ใกล้ที่สุดก่อน
+		if CONFIG.AutoEscape then
+			local pp = pivot.Position
+			local f0 = floorAt(pp.X, pp.Z, pp.Y - hoverNow()) or (pp.Y - hoverNow())
+			local savedR = Nav.R
+			Nav.R = Nav.Rmin
+			local inside = not volumeFree(pp.X, pp.Z, f0)
+			Nav.R = savedR
+			if inside then
+				local nf = nearestFree(Vector3.new(pp.X, f0, pp.Z), 28)
+				if nf then
+					print("[AutoDrive] ฝังในสิ่งกีดขวาง ขยับออกจุดโล่ง")
+					local ncf = CFrame.new(nf.X, nf.Y + hoverNow(), nf.Z) * pivot.Rotation
+					actor.set(ncf)
+					holdActor(actor, ncf, 0.25)
+					pivot = actor.pivot()
+				end
+			end
+		end
+
 		local fy = floorAt(pivot.Position.X, pivot.Position.Z, pivot.Position.Y - hoverNow())
 			or (pivot.Position.Y - hoverNow())
 		local from = Vector3.new(pivot.Position.X, fy, pivot.Position.Z)
@@ -1293,17 +1573,22 @@ local function moveTo(target, foot, myId)
 			if info and info.partial and gain < 4 then fails += 1 else fails = 0 end
 		elseif result == "replan" or result == "stuck" then
 			if result == "stuck" and extra then
-				-- จุดที่ติดจริงแต่ตรวจไม่เจอ: จำไว้เป็นสิ่งกีดขวางเสมือน แล้วอ้อมจุดนี้
+				-- จุดที่ติดจริงแต่ตรวจไม่เจอ: ล็อกกำแพงที่อยู่ข้างหน้า + จำเป็นสิ่งกีดขวางเสมือน + ถอยกลับจุดก่อนหน้า
 				local d = extra.dir or Vector3.new(0, 0, -1)
 				local ahead = extra.pos + d * (V.L * 0.5 + 1.5)
 				table.insert(Nav.virtual, { x = ahead.X, z = ahead.Z, r = 2.5, exp = os.clock() + 90 })
-				print("[AutoDrive] ติด! จำจุดนี้แล้วเลี่ยง")
+				markHardAhead(extra.pos, d)
+				if extra.back then
+					actor.set(extra.back)
+					holdActor(actor, extra.back, 0.25)
+				end
+				print("[AutoDrive] ติด! ล็อกกำแพง ถอยกลับแล้วเลี่ยง")
 			else
 				print("[AutoDrive] มีของขวาง วางแผนใหม่")
 			end
 			local gain = dist - flatDist(finalCF.Position, stand)
 			if gain < 4 then fails += 1 else fails = 0 end
-			if fails >= 6 then return "failed" end
+			if fails >= 8 then return "failed" end
 			task.wait(0.3)
 		else
 			return result
@@ -1795,8 +2080,9 @@ local function findParkSpot(pos)
 	end
 	if not door then return nil end
 
-	local savedR = Nav.R
+	local savedR, savedLift = Nav.R, Nav.lift
 	Nav.R = Nav.R0
+	Nav.lift = false -- จุดจอดต้องโล่งจริง ไม่พึ่งการยกข้าม
 	for _, r in ipairs({ 6, 9, 12, 16 }) do
 		local lvlBest, lvlOut
 		for i = 0, 15 do
@@ -1811,11 +2097,11 @@ local function findParkSpot(pos)
 			end
 		end
 		if lvlBest then
-			Nav.R = savedR
+			Nav.R, Nav.lift = savedR, savedLift
 			return lvlBest
 		end
 	end
-	Nav.R = savedR
+	Nav.R, Nav.lift = savedR, savedLift
 	return nil
 end
 
@@ -2351,6 +2637,39 @@ TabMove:Toggle({
 	Callback = function(s) CONFIG.ThroughDoors = s end,
 })
 TabMove:Toggle({
+	Title = "โหมดหลบโหด (ตรวจรูปร่างรถจริง + Blockcast)",
+	Value = CONFIG.HardMode,
+	Callback = function(s) CONFIG.HardMode = s end,
+})
+TabMove:Slider({
+	Title = "ระยะเผื่อรอบตัวรถ (โหมดโหด)",
+	Step = 0.1,
+	Value = { Min = 0, Max = 3, Default = CONFIG.BodyPad },
+	Callback = function(v) CONFIG.BodyPad = tonumber(v) or CONFIG.BodyPad end,
+})
+TabMove:Toggle({
+	Title = "รถ: ยกตัวข้ามรั้ว/สิ่งกีดขวางเตี้ย (มีผลทริปถัดไป)",
+	Value = CONFIG.LiftEnabled,
+	Callback = function(s) CONFIG.LiftEnabled = s end,
+})
+TabMove:Slider({
+	Title = "ยกรถข้ามได้สูงสุด (studs จากพื้น)",
+	Step = 0.5,
+	Value = { Min = 2, Max = 30, Default = CONFIG.LiftMax },
+	Callback = function(v) CONFIG.LiftMax = tonumber(v) or CONFIG.LiftMax end,
+})
+TabMove:Slider({
+	Title = "ระยะลอยเหนือยอดสิ่งกีดขวางตอนยก",
+	Step = 0.1,
+	Value = { Min = 0.3, Max = 5, Default = CONFIG.LiftClear },
+	Callback = function(v) CONFIG.LiftClear = tonumber(v) or CONFIG.LiftClear end,
+})
+TabMove:Toggle({
+	Title = "ติดแล้วถอย/ขยับออกอัตโนมัติ",
+	Value = CONFIG.AutoEscape,
+	Callback = function(s) CONFIG.AutoEscape = s end,
+})
+TabMove:Toggle({
 	Title = "แสดงเส้นนำทาง",
 	Value = showLine,
 	Callback = function(s)
@@ -2435,6 +2754,16 @@ TabMan:Button({
 	end,
 })
 TabMan:Button({
+	Title = "ล้างกำแพงที่จำไว้/จุดติดเสมือน",
+	Callback = function()
+		Nav.virtual = {}
+		Nav.hard = setmetatable({}, { __mode = "k" })
+		Nav.hardN = 0
+		scanDoors(true) -- สแกนใหม่ + ล็อกประตูโรงรถอีกรอบ
+		notify("ล้างแล้ว (ประตูโรงรถถูกล็อกใหม่)")
+	end,
+})
+TabMan:Button({
 	Title = "ขายปลาทั้งหมดตอนนี้ (ต้องอยู่ใกล้จุดขาย)",
 	Callback = function()
 		task.spawn(function() notify(sellAll() and "ขายแล้ว" or "ขายไม่สำเร็จ") end)
@@ -2481,8 +2810,9 @@ task.spawn(function()
 	while uiAlive do
 		local u, l = bagInfo()
 		local _, baits = baitCounts()
-		local txt = ("%s\nกระเป๋า: %d/%s (เต็มที่ %d) | เหยื่อ: %d\nเงินมือ: %s | ธนาคาร: %s"):format(
-			BOT.State, u, l > 0 and tostring(l) or "?", BOT.BagFull, baits, fmtMoney(getCash()), fmtMoney(getBank()))
+		local txt = ("%s\nกระเป๋า: %d/%s (เต็มที่ %d) | เหยื่อ: %d\nเงินมือ: %s | ธนาคาร: %s\nกำแพงที่ล็อก: %d ชิ้น | Blockcast: %s"):format(
+			BOT.State, u, l > 0 and tostring(l) or "?", BOT.BagFull, baits, fmtMoney(getCash()), fmtMoney(getBank()),
+			Nav.hardN, hasBlockcast and "พร้อม" or "ไม่รองรับ")
 		pcall(function() statusPara:SetDesc(txt) end)
 		task.wait(1)
 	end
@@ -2498,4 +2828,4 @@ genv.__AutoDriveUI = {
 	end,
 }
 
-print("[FishBot] Loaded ✓  (ตกปลา + ขาย + ATM + ซื้อเหยื่อ/เบ็ด + หลบสิ่งกีดขวาง + รถไม่ทะลุประตู)")
+print("[FishBot] Loaded ✓ v3 (ตกปลา + ขาย + ATM + ซื้อเหยื่อ/เบ็ด + หลบโหด + ยกรถข้ามรั้ว + ล็อกประตูโรงรถ)")
