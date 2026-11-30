@@ -1,4 +1,4 @@
---[[ FISHING BOT + AUTO DRIVE/WALK  (WindUI)  v3.4 "หลบโหด + ยกรถข้ามรั้ว + ขับใต้ดิน + ตกปลาใต้ดิน"
+--[[ FISHING BOT + AUTO DRIVE/WALK  (WindUI)  v3.5 "หลบโหด + ยกรถข้ามรั้ว + ขับใต้ดิน + ตกปลาใต้ดิน + รีตัวอัตโนมัติเมื่อโดน Teleport detected"
   ลำดับการทำงาน:
    1) เลือกโซนตกปลา -> ไปโซน -> ตกจนกระเป๋าเต็ม (ค่าเริ่มต้น 17 ช่อง)
    2) ไปขายที่ (-253.75, 255.99, 380.44) ด้วย sell_fish ALL
@@ -48,6 +48,14 @@
    - หยุดสคริปต์/ปุ่ม "ขึ้นพื้น" -> ย้ายทั้งรถและตัวละครขึ้นพื้นที่โล่ง (ไม่ทิ้งตัวละครตกใต้แมพตอนลบพื้นล่องหน)
    - ใต้ดินไม่นับ Mesh ทะเลสาบ (ชื่อมี lake) เป็นสิ่งกีดขวาง (เป็นปริมาตรน้ำ ไม่ใช่ของแข็ง)
    - เปิด/ปิดได้ที่แท็บรถ: "จอดใต้ดินที่จุดตกปลา" (ปิด = ขึ้นบกที่จุดตกปลาเหมือน v3.3)
+
+  v3.5 — กู้สถานะเมื่อโดนเซิร์ฟแจ้งเตือน:
+   - ดักอีเวนต์ HurricaneAction.OnClientEvent("notice", ข้อความ) ที่เป็น "Teleport detected" หรือ "طيران السيارة" (รถบิน)
+     นับรวมกันทั้ง 2 แบบ (เฉพาะตอนสคริปต์กำลังทำงานอยู่)
+   - ครบจำนวนที่ตั้ง (ค่าเริ่มต้น 3 ครั้ง ภายใน 90 วินาที) -> ทำตามลำดับ:
+       1) หยุดงานปัจจุบัน  2) เก็บรถ (HurricaneAction "despawn")  3) รีตัว (XXSpin.RespawnRequest "reset")
+       4) เสกรถใหม่ (HurricaneAction "spawn")  5) กลับไปฟามต่อเอง (ถ้าตอนนั้นบอทเปิดอยู่)
+   - ตั้งค่าได้ที่แท็บออโต้ฟาร์ม: เปิด/ปิด + จำนวนครั้ง + ปุ่มทดสอบที่แท็บแมนนวล
 ]]
 
 local Players            = game:GetService("Players")
@@ -130,6 +138,11 @@ CONFIG.UnderAtEntry = false                                   -- false = ลง�
 CONFIG.UnderSmooth  = true                                    -- สไลด์ลง/ขึ้นนุ่ม ๆ (กันเช็ค teleport)
 CONFIG.UnderSlideT  = 0.45                                    -- เวลาสไลด์ (วินาที)
 CONFIG.UnderStay    = true                                    -- จุดตกปลา: จอดรถใต้ดินแล้วยืนตกปลาบนพื้นล่องหน (ไม่ขึ้นบก)
+
+-- ===== กู้สถานะเมื่อโดน "Teleport detected" (v3.5) =====
+CONFIG.TpReset      = true   -- เปิดระบบ: โดนแจ้งเตือนครบกำหนด -> เก็บรถ -> รีตัว -> เสกรถใหม่ -> ฟามต่อ
+CONFIG.TpLimit      = 3      -- โดนกี่ครั้งถึงรีตัว
+CONFIG.TpWindow     = 90     -- นับต่อเนื่องภายในกี่วินาที (เกินนี้นับใหม่)
 
 -- สถานะ
 local selectedName = pointNames[1]
@@ -1708,6 +1721,7 @@ local FishingEvent    = XXSpin and XXSpin:WaitForChild("FishingEvent", 5)
 local ShopAction      = XXSpin and XXSpin:WaitForChild("ShopAction", 5)
 local BankAction      = XXSpin and XXSpin:WaitForChild("BankAction", 5)
 local HurricaneAction = ReplicatedStorage:WaitForChild("HurricaneAction", 5)
+local RespawnRequest  = XXSpin and XXSpin:WaitForChild("RespawnRequest", 5)
 
 local function tryRequire(name)
 	local m = XXSpin and XXSpin:FindFirstChild(name)
@@ -2804,14 +2818,15 @@ local function runAsync(fn)
 	end)
 end
 
+local function botRunner(myId)
+	botMain(myId)
+	if Nav.under then pcall(surfaceNow) end -- บอทจบ/หยุด: ขึ้นพื้น (ย้ายทั้งรถและตัวละคร)
+end
 local function startBot()
 	if BOT.Running then return end
 	BOT.Running = true
 	BOT.RodBlocked = nil
-	runAsync(function(myId)
-		botMain(myId)
-		if Nav.under then pcall(surfaceNow) end -- บอทจบ/หยุด: ขึ้นพื้น (ย้ายทั้งรถและตัวละคร)
-	end)
+	runAsync(botRunner)
 end
 local function stopBot(skipSurface)
 	BOT.Running = false
@@ -2829,6 +2844,133 @@ local function stopBot(skipSurface)
 			if Nav.under then pcall(surfaceNow) end
 		end)
 	end
+end
+
+------------------------------------------------------------
+-- โดน "Teleport detected" / "รถบิน" ครบกำหนด -> เก็บรถ -> รีตัว -> เสกรถใหม่ -> ฟามต่อ
+------------------------------------------------------------
+local TP = { count = 0, last = 0, total = 0, recovering = false, cooldownUntil = 0, conn = nil }
+local TP_PATTERNS = {
+	"teleport",                                   -- "Teleport detected"
+	"\xD8\xB7\xD9\x8A\xD8\xB1\xD8\xA7\xD9\x86",     -- "طيران" (ข้อความ "طيران السيارة" = รถบิน)
+}
+local function isTpNotice(msg)
+	local m = string.lower(tostring(msg))
+	for _, p in ipairs(TP_PATTERNS) do
+		if string.find(m, p, 1, true) then return true end
+	end
+	return false
+end
+
+local function waitCharacterReady(timeout)
+	local t0 = os.clock()
+	while os.clock() - t0 < timeout do
+		local c = player.Character
+		local h = c and c:FindFirstChildOfClass("Humanoid")
+		local r = c and c:FindFirstChild("HumanoidRootPart")
+		if h and r and h.Health > 0 then return true end
+		task.wait(0.3)
+	end
+	return false
+end
+
+-- เก็บรถ (despawn) แล้วรอจนรถหายจาก workspace.Vehicles
+local function despawnCar()
+	if not (HurricaneAction and XXNet) then return false end
+	pcall(function() HurricaneAction:FireServer(token(), "despawn", CAR_ID, 1) end)
+	local t0 = os.clock()
+	while os.clock() - t0 < 6 do
+		if not getMyVehicle() then return true end
+		task.wait(0.2)
+	end
+	return getMyVehicle() == nil
+end
+
+-- รีตัว (RespawnRequest "reset") รอจนได้ตัวละครใหม่ ถ้าไม่ได้ใช้ Health = 0 สำรอง
+local function resetCharacter()
+	local old = player.Character
+	if RespawnRequest and XXNet then
+		pcall(function() RespawnRequest:FireServer(token(), "reset") end)
+	end
+	local t0 = os.clock()
+	while os.clock() - t0 < 12 and player.Character == old do task.wait(0.3) end
+	if player.Character == old then
+		local h = old and old:FindFirstChildOfClass("Humanoid")
+		if h then pcall(function() h.Health = 0 end) end
+		local t1 = os.clock()
+		while os.clock() - t1 < 10 and player.Character == old do task.wait(0.3) end
+	end
+	return waitCharacterReady(15)
+end
+
+local function recoverFromTeleport()
+	if TP.recovering then return end
+	TP.recovering = true
+	local wasRunning = BOT.Running
+	notify("โดน Teleport detected ครบ " .. tostring(CONFIG.TpLimit) .. " ครั้ง -> เก็บรถ + รีตัว + เสกรถใหม่")
+	BOT.State = "กู้สถานะ: เก็บรถ/รีตัว/เสกรถใหม่"
+
+	-- 1) หยุดงานปัจจุบัน (ไม่ปิดสวิตช์บอท) แล้วรอให้งานเก่าจบ
+	runId += 1
+	clearLine()
+	currentPath = nil
+	local t0 = os.clock()
+	while busy and os.clock() - t0 < 8 do task.wait(0.1) end
+
+	-- 2) เก็บรถ  3) รีตัว
+	despawnCar()
+	resetCharacter()
+	task.wait(1.5)
+
+	-- ล้างสถานะใต้ดินค้าง (พื้นล่องหน/ความสูง FallenParts) หลังได้ตัวใหม่แล้ว
+	Nav.under = false
+	exiting = false
+	removeUnderFloor()
+	if oldFallen ~= nil then
+		pcall(function() Workspace.FallenPartsDestroyHeight = oldFallen end)
+		oldFallen = nil
+	end
+	Nav.virtual = {}
+	restoreChar()
+	setAnchor(false)
+
+	-- 4) เสกรถใหม่ (ลองสูงสุด 3 ครั้ง)
+	local spawned = false
+	for _ = 1, 3 do
+		if spawnCar() then spawned = true break end
+		task.wait(1)
+	end
+	if not spawned then notify("เสกรถใหม่ไม่สำเร็จ (ลองกดสปอนรถในแท็บรถ)") end
+
+	-- 5) ฟามต่อ
+	TP.count = 0
+	TP.cooldownUntil = os.clock() + 12 -- ช่วงนี้ไม่นับแจ้งเตือน (กันนับซ้ำจากการรีตัว/เสกรถ)
+	TP.recovering = false
+	BOT.State = "ว่าง"
+	if wasRunning and BOT.Running then
+		notify("กู้สถานะเสร็จ ฟามต่อ")
+		runAsync(botRunner)
+	else
+		notify("กู้สถานะเสร็จ")
+	end
+end
+
+if HurricaneAction then
+	TP.conn = HurricaneAction.OnClientEvent:Connect(function(kind, msg)
+		if kind ~= "notice" or not isTpNotice(msg) then return end
+		if not CONFIG.TpReset or TP.recovering then return end
+		if not (BOT.Running or busy) then return end -- นับเฉพาะตอนสคริปต์กำลังขยับตัว/รถ
+		local now = os.clock()
+		if now < TP.cooldownUntil then return end
+		if now - TP.last > CONFIG.TpWindow then TP.count = 0 end
+		TP.last = now
+		TP.count += 1
+		TP.total += 1
+		print(("[AutoDrive] แจ้งเตือน '%s' (%d/%d)"):format(tostring(msg), TP.count, CONFIG.TpLimit))
+		if TP.count >= CONFIG.TpLimit then
+			task.spawn(recoverFromTeleport)
+		end
+	end)
 end
 
 ------------------------------------------------------------
@@ -2910,6 +3052,17 @@ TabFarm:Toggle({
 	Title = "ล็อกตัวละครตอนตกปลา (Anchor)",
 	Value = BOT.AnchorFish,
 	Callback = function(s) BOT.AnchorFish = s end,
+})
+TabFarm:Toggle({
+	Title = "โดน Teleport detected -> เก็บรถ + รีตัว + เสกรถใหม่ + ฟามต่อ",
+	Value = CONFIG.TpReset,
+	Callback = function(s) CONFIG.TpReset = s end,
+})
+TabFarm:Slider({
+	Title = "รีตัวเมื่อโดนแจ้งเตือนครบกี่ครั้ง",
+	Step = 1,
+	Value = { Min = 1, Max = 10, Default = CONFIG.TpLimit },
+	Callback = function(v) CONFIG.TpLimit = math.max(1, math.floor(tonumber(v) or CONFIG.TpLimit)) end,
 })
 autoToggle = TabFarm:Toggle({
 	Title = "เปิดออโต้ฟาร์ม",
@@ -3123,6 +3276,10 @@ TabMan:Button({
 	end,
 })
 TabMan:Button({
+	Title = "ทดสอบ: เก็บรถ + รีตัว + เสกรถใหม่ ตอนนี้",
+	Callback = function() task.spawn(recoverFromTeleport) end,
+})
+TabMan:Button({
 	Title = "หยุดทุกอย่าง",
 	Callback = function()
 		stopBot()
@@ -3187,10 +3344,11 @@ task.spawn(function()
 	while uiAlive do
 		local u, l = bagInfo()
 		local _, baits = baitCounts()
-		local txt = ("%s\nกระเป๋า: %d/%s (เต็มที่ %d) | เหยื่อ: %d\nเงินมือ: %s | ธนาคาร: %s\nกำแพงที่ล็อก: %d ชิ้น | Blockcast: %s | ใต้ดิน: %s"):format(
+		local txt = ("%s\nกระเป๋า: %d/%s (เต็มที่ %d) | เหยื่อ: %d\nเงินมือ: %s | ธนาคาร: %s\nกำแพงที่ล็อก: %d ชิ้น | Blockcast: %s | ใต้ดิน: %s\nTeleport detected: %d/%d (รวม %d)"):format(
 			BOT.State, u, l > 0 and tostring(l) or "?", BOT.BagFull, baits, fmtMoney(getCash()), fmtMoney(getBank()),
 			Nav.hardN, hasBlockcast and "พร้อม" or "ไม่รองรับ",
-			Nav.under and ("Y " .. string.format("%.1f", CONFIG.UnderY)) or "-")
+			Nav.under and ("Y " .. string.format("%.1f", CONFIG.UnderY)) or "-",
+			TP.count, CONFIG.TpLimit, TP.total)
 		pcall(function() statusPara:SetDesc(txt) end)
 		task.wait(1)
 	end
@@ -3199,6 +3357,7 @@ end)
 genv.__AutoDriveUI = {
 	Destroy = function()
 		uiAlive = false
+		if TP.conn then TP.conn:Disconnect() TP.conn = nil end
 		stopBot(true)
 		if Nav.under then pcall(surfaceNow) end
 		pcall(removeUnderFloor)
@@ -3208,4 +3367,4 @@ genv.__AutoDriveUI = {
 	end,
 }
 
-print("[FishBot] Loaded ✓ v3.4 (ตกปลา + ขาย + ATM + ซื้อเหยื่อ/เบ็ด + หลบโหด + ยกรถข้ามรั้ว + ขับใต้ดินหลบท่อ)")
+print("[FishBot] Loaded ✓ v3.5 (ตกปลา + ขาย + ATM + ซื้อเหยื่อ/เบ็ด + หลบโหด + ยกรถข้ามรั้ว + ขับใต้ดิน + รีตัวเมื่อโดน Teleport detected)")
