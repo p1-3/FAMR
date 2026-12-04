@@ -1644,7 +1644,7 @@ local BOT = {
 	DefaultGUID = "6c97cf5b-87b8-4b36-a735-5f9a1248963f",
 	castTime = 0, bite = nil, fastConn = nil, evConn = nil,
 	FaceLock = true,
-	chair = nil,
+	spotZone = nil, chairOk = false,
 }
 local ZONE_NAMES = {}
 for _, p in ipairs(POINTS) do
@@ -2266,75 +2266,47 @@ function BOT.walkStraight(pos, myId, tol)
 	return result
 end
 
-function BOT.findChair(pos)
-	local c = BOT.chair
-	if c and c.Parent and not c.Occupant then return c end
-	BOT.chair = nil
-	local vf = Workspace:FindFirstChild("Vehicles")
-	local best, bestD
-	local n = 0
-	for _, d in ipairs(Workspace:GetDescendants()) do
-		n += 1
-		if n % 15000 == 0 then task.wait() end
-		if d:IsA("Seat") and not d.Occupant and not d.Disabled
-			and not (vf and d:IsDescendantOf(vf)) and not d:FindFirstAncestorWhichIsA("Tool") then
-			local isChar = false
-			for _, pl in ipairs(Players:GetPlayers()) do
-				if pl.Character and d:IsDescendantOf(pl.Character) then isChar = true break end
-			end
-			if not isChar then
-				local dist = (d.Position - pos).Magnitude
-				if not bestD or dist < bestD then best, bestD = d, dist end
-			end
-		end
-	end
-	BOT.chair = best
-	return best
-end
-
 function BOT.chairService(pos, label, myId)
+	BOT.chairOk = false
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	if not hum or not hrp or hum.Health <= 0 then return false, "ไม่พบตัวละคร" end
-	if flatDist(hrp.Position, pos) < 5 and hrp.Position.Y > CONFIG.UnderY + 8 and not hum.SeatPart then
-		return true
-	end
 
-	BOT.State = "วาร์ปไป " .. label
-	exitSeat()
 	if Workspace.StreamingEnabled then
 		pcall(function() Workspace:RequestStreamAroundAsync(pos, 1.5) end)
 		task.wait(0.3)
 	end
 	local gy = surfaceGroundAt(pos.X, pos.Z, math.max(pos.Y, 251), buildIgnore(getMyVehicle()))
-	local ty = gy and (gy + 3.2) or (pos.Y + 3)
+	local ty
+	if gy then
+		ty = gy + 3.2
+	else
+		ty = pos.Y + 0.5
+		ensureUnderFloor()
+	end
+
+	if flatDist(hrp.Position, pos) < 5 and math.abs(hrp.Position.Y - ty) < 8 and not hum.SeatPart then
+		BOT.chairOk = true
+		return true
+	end
+
+	BOT.State = "นั่งเก้าอี้ก่อนวาร์ปไป " .. label
+	exitSeat()
+	task.wait(0.1)
+
 	local rot = hrp.CFrame.Rotation
 	local goal = CFrame.new(pos.X, ty, pos.Z) * rot
-	hrp.CFrame = goal
-	hrp.AssemblyLinearVelocity = Vector3.zero
-	hrp.AssemblyAngularVelocity = Vector3.zero
-	task.wait(0.2)
-	if not live(myId) then return false, "หยุด" end
 
-	BOT.State = "ดึงเก้าอี้มานั่ง"
-	local chair = BOT.findChair(goal.Position)
-	local created = false
-	local origCF, origAnch, origCol
-	if chair then
-		origCF, origAnch, origCol = chair.CFrame, chair.Anchored, chair.CanCollide
-	else
-		chair = Instance.new("Seat")
-		chair.Name = "AutoDrive_Chair"
-		chair.Size = Vector3.new(2, 0.6, 2)
-		chair.Transparency = 1
-		chair.CanQuery = false
-		chair.CanTouch = false
-		chair.Parent = Workspace
-		created = true
-	end
+	local chair = Instance.new("Seat")
+	chair.Name = "AutoDrive_Chair"
+	chair.Size = Vector3.new(2, 0.6, 2)
+	chair.Transparency = 1
 	chair.Anchored = true
 	chair.CanCollide = false
+	chair.CanQuery = false
+	chair.CanTouch = false
+	chair.Parent = Workspace
 
 	local seated = false
 	for _ = 1, 3 do
@@ -2349,27 +2321,35 @@ function BOT.chairService(pos, label, myId)
 		end
 		if seated then break end
 	end
-	if seated then task.wait(CONFIG.ChairSitTime) end
-	exitSeat()
-	task.wait(0.15)
 
-	if created then
-		chair:Destroy()
-		BOT.chair = nil
+	if seated then
+		task.wait(0.15)
+		BOT.State = "วาร์ปไป " .. label
+		local gcf = CFrame.new(pos.X, ty - 1.2, pos.Z) * rot
+		local t0 = os.clock()
+		while os.clock() - t0 < 0.35 + CONFIG.ChairSitTime do
+			if not live(myId) then break end
+			chair.CFrame = gcf
+			RunService.Heartbeat:Wait()
+		end
 	else
-		pcall(function()
-			chair.CFrame = origCF
-			chair.Anchored = origAnch
-			chair.CanCollide = origCol
-		end)
+		hrp.CFrame = goal
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+		task.wait(0.2)
 	end
 
-	if flatDist(hrp.Position, pos) > 6 or hrp.Position.Y < ty - 12 then
+	exitSeat()
+	task.wait(0.15)
+	chair:Destroy()
+
+	if flatDist(hrp.Position, pos) > 6 or math.abs(hrp.Position.Y - ty) > 12 then
 		hrp.CFrame = goal
 		hrp.AssemblyLinearVelocity = Vector3.zero
 	end
-	if not seated then notify("นั่งเก้าอี้ไม่สำเร็จ (วาร์ปไปที่จุดแล้ว)") end
-	return true
+	if not seated then notify("นั่งเก้าอี้ไม่สำเร็จ (วาร์ปตรง ๆ แทน)") end
+	BOT.chairOk = live(myId)
+	return live(myId)
 end
 
 function BOT.walkToSpot(spot, myId)
@@ -2449,7 +2429,7 @@ local function goTo(pos, label, myId, park, stayZone)
 		return not Nav.under
 	end
 	if near() then return true end
-	if not stayZone and CONFIG.ChairService then
+	if CONFIG.ChairService then
 		local ok, why = BOT.chairService(pos, label, myId)
 		if ok then return true end
 		if not live(myId) then return false end
@@ -2515,6 +2495,17 @@ local function goTo(pos, label, myId, park, stayZone)
 end
 
 function BOT.arriveZone(zone, myId)
+	BOT.spotZone = nil
+	if CONFIG.ChairService then
+		local spot0 = CONFIG.FishSpot[zone.name]
+		local target = spot0 and spot0.stand or zone.pos
+		BOT.chairOk = false
+		if goTo(target, zone.name, myId, false, true) then
+			if spot0 and BOT.chairOk then BOT.spotZone = zone.name end
+			return true
+		end
+		return false
+	end
 	if not goTo(zone.pos, zone.name, myId, false, true) then return false end
 	local spot = CONFIG.FishSpot[zone.name]
 	if spot and Nav.under and BOT.Move == "car" and CONFIG.UnderDrive and CONFIG.UnderStay then
@@ -2613,7 +2604,7 @@ local function fishLoop(zone, myId)
 	local hrp0 = root()
 	local origin = hrp0 and hrp0.Position or zone.pos
 	local spot = CONFIG.FishSpot[zone.name]
-	local strict = spot ~= nil and Nav.under
+	local strict = spot ~= nil and (Nav.under or BOT.spotZone == zone.name)
 
 	local face = nil
 	if BOT.FaceLock then
@@ -3106,12 +3097,12 @@ TabCar:Toggle({
 	Callback = function(s) CONFIG.UnderStay = s end,
 })
 TabCar:Toggle({
-	Title = "ขาย/ATM/ร้านเหยื่อ: วาร์ปไปจุด + ดึงเก้าอี้มานั่งแล้วลุก (ไม่ใช้รถ)",
+	Title = "ทุกจุด (ตกปลา/ขาย/ATM/ร้าน): นั่งเก้าอี้ → วาร์ป → ลบเก้าอี้ (ไม่ใช้รถ)",
 	Value = CONFIG.ChairService,
 	Callback = function(s) CONFIG.ChairService = s end,
 })
 TabCar:Slider({
-	Title = "เวลานั่งเก้าอี้ก่อนลุก (วินาที)",
+	Title = "เวลานั่งค้างที่ปลายทางก่อนลุก (วินาที)",
 	Step = 0.05,
 	Value = { Min = 0.1, Max = 2, Default = CONFIG.ChairSitTime },
 	Callback = function(v) CONFIG.ChairSitTime = tonumber(v) or CONFIG.ChairSitTime end,
@@ -3159,7 +3150,7 @@ TabCar:Button({
 
 local manualName = POINTS[1].name
 TabMan:Dropdown({
-	Title = "ไปยังจุด (ร้าน/ATM/จุดขาย: วาร์ป + นั่งเก้าอี้ + ลุก)",
+	Title = "ไปยังจุด (นั่งเก้าอี้ → วาร์ป → ลบเก้าอี้)",
 	Values = pointNames,
 	Value = manualName,
 	Callback = function(v)
@@ -3284,4 +3275,4 @@ genv.__AutoDriveUI = {
 	end,
 }
 
-print("[FishBot] Loaded ✓ v3.6")
+print("[FishBot] Loaded ✓ v3.7")
