@@ -1,1575 +1,113 @@
-local Players            = game:GetService("Players")
-local TweenService       = game:GetService("TweenService")
-local PathfindingService = game:GetService("PathfindingService")
-local Workspace          = game:GetService("Workspace")
-local RunService         = game:GetService("RunService")
-local player             = Players.LocalPlayer
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+local player = Players.LocalPlayer
 
 local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
 
-local CAR_ID = "SRT"
-local CAR_NAME = player.Name .. "_" .. CAR_ID
-
 local genv = (typeof(getgenv) == "function" and getgenv()) or _G
-if genv.__AutoDriveUI and genv.__AutoDriveUI.Destroy then
-	pcall(genv.__AutoDriveUI.Destroy)
-end
+if genv.__AutoDriveUI and genv.__AutoDriveUI.Destroy then pcall(genv.__AutoDriveUI.Destroy) end
 
 local POINTS = {
-	{ name = "Lil' Pond (Lv.1)",         kind = "zone", pos = Vector3.new(186.88, 243.29, -748.94) },
-	{ name = "Lake O' Loot (Lv.10)",     kind = "zone", pos = Vector3.new(590.34, 243.29, -747.82) },
-	{ name = "Big Catch Pier (Lv.40)",   kind = "zone", pos = Vector3.new(-404.45, 243.29, 678.71) },
-	{ name = "Go Fish Docks (Lv.70)",    kind = "zone", pos = Vector3.new(31.83, 243.29, 678.74) },
-	{ name = "Deep Sea Island (Lv.75)",  kind = "zone", pos = Vector3.new(1694.92, 242.25, 1000.91) },
-	{ name = "Whale Waters (Lv.75)",     kind = "zone", pos = Vector3.new(2300.59, 242.21, 1304.77) },
-	{ name = "Leviathan's Abyss (Lv.85)",kind = "zone", pos = Vector3.new(2740.16, 255.45, -297.77) },
-	{ name = "จุดขายปลา",                kind = "service", pos = Vector3.new(-253.75, 255.99, 380.44) },
-	{ name = "จุดซื้อเหยื่อ",             kind = "service", pos = Vector3.new(-136.21, 254.98, 151.36) },
-	{ name = "จุด ATM",                  kind = "service", pos = Vector3.new(-226.06, 254.81, 484.23) },
+	{ name = "Lil' Pond (Lv.1)",          kind = "zone",    pos = Vector3.new(186.88, 243.29, -748.94) },
+	{ name = "Lake O' Loot (Lv.10)",      kind = "zone",    pos = Vector3.new(590.34, 243.29, -747.82) },
+	{ name = "Big Catch Pier (Lv.40)",    kind = "zone",    pos = Vector3.new(-404.45, 243.29, 678.71) },
+	{ name = "Go Fish Docks (Lv.70)",     kind = "zone",    pos = Vector3.new(31.83, 243.29, 678.74) },
+	{ name = "Deep Sea Island (Lv.75)",   kind = "zone",    pos = Vector3.new(1694.92, 242.25, 1000.91) },
+	{ name = "Whale Waters (Lv.75)",      kind = "zone",    pos = Vector3.new(2300.59, 242.21, 1304.77) },
+	{ name = "Leviathan's Abyss (Lv.85)", kind = "zone",    pos = Vector3.new(2740.16, 255.45, -297.77) },
+	{ name = "จุดขายปลา",                 kind = "service", pos = Vector3.new(-253.75, 255.99, 380.44) },
+	{ name = "จุดซื้อเหยื่อ",              kind = "service", pos = Vector3.new(-136.21, 254.98, 151.36) },
+	{ name = "จุด ATM",                   kind = "service", pos = Vector3.new(-226.06, 254.81, 484.23) },
 }
+
 local pointByName, pointNames = {}, {}
 for _, p in ipairs(POINTS) do
 	pointByName[p.name] = p
 	pointNames[#pointNames + 1] = p.name
 end
 
-local CONFIG = {
-	Speed = 60,
-	WalkSpeed = 25,
-	TurnRate = math.rad(420),
-	ClimbSlope = 1.0,
-	DescendSlope = 0.7,
-	Margin = 1.2,
-	DwellTime = 1,
-	HoverTrim = 0,
-	StepTime = 0.12,
-	MaxStepLen = 3.5,
-	MaxStep = 2.2,
-	MaxDropCell = 3.5,
-	NavCell = 1.5,
-	NavMaxNodes = 3500,
-	Clearance = 0.8,
-	ThroughDoors = true,
-	StuckTime = 2.2,
-	Horizon = 300,
-	LookAhead = 1.0,
-	MinLook = 18,
-	GuardStep = 2.5,
-	ThinSize = 2,
-
-	LiftEnabled = true,
-	LiftMax = 9,
-	LiftClear = 1.5,
-	HardMode = true,
-	BodyPad = 0.8,
-	CastLow = 1.4,
-	AutoEscape = true,
-}
-
-CONFIG.UnderDrive   = true
-CONFIG.UnderY       = 240
-CONFIG.UnderEntry   = Vector3.new(60.10, 248.02, -131.64)
-CONFIG.UnderAtEntry = false
-CONFIG.UnderSmooth  = true
-CONFIG.UnderSlideT  = 0.45
-CONFIG.UnderStay    = true
-CONFIG.ChairService = true
-CONFIG.ChairSitTime = 0.4
-
-CONFIG.FishSpot = {
-	["Big Catch Pier (Lv.40)"] = {
-		stand = Vector3.new(-431.90, 242.23, 732.49),
+local CFG = {
+	SitWait = 0.4,
+	WarpWait = 0.4,
+	StandWait = 0.3,
+	ArriveWait = 0.35,
+	GroundOffset = 3.2,
+	SeatDrop = 1.2,
+	SeatSize = 2,
+	FindGround = true,
+	Smooth = false,
+	SlideTime = 0.35,
+	Retry = 3,
+	UseFishSpot = true,
+	FishSpot = {
+		["Big Catch Pier (Lv.40)"] = { stand = Vector3.new(-431.90, 242.23, 732.49) },
 	},
+	FaceOverride = {},
 }
-CONFIG.FaceOverride = {}
 
-local selectedName = pointNames[1]
-local showLine = true
-local walkServices = true
+local BOT = {
+	Running = false, State = "ว่าง", Zone = nil,
+	Bait = "WormtecRegular", BuyCount = 50, BuyChunk = 1, BagFull = 17,
+	RodKey = nil, RodBlocked = nil, RodBought = {},
+	AnchorFish = false, FaceLock = true,
+	StepDelay = 0.25, FinishDelay = 0.35, MinigameTimeout = 40, MinBiteWait = 1.0, AfterBiteDelay = 0.4,
+	DefaultGUID = "6c97cf5b-87b8-4b36-a735-5f9a1248963f",
+	castTime = 0, bite = nil, evConn = nil,
+	FastOn = false, FastSpeed = 50, fastConn = nil,
+}
+
 local runId, busy = 0, false
-local isFoot = false
 
 local function notify(msg)
-	print("[AutoDrive] " .. msg)
-	pcall(function()
-		WindUI:Notify({ Title = "Auto Drive", Content = msg, Duration = 3 })
-	end)
+	print("[FishBot] " .. msg)
+	pcall(function() WindUI:Notify({ Title = "Fish Bot", Content = msg, Duration = 3 }) end)
 end
 
-local V = { L = 6, W = 3, H = 5, hover = 3 }
-local yawOffset = 0
-
-local hasBlockcast = false
-do
-	local ok, f = pcall(function() return Workspace.Blockcast end)
-	hasBlockcast = ok and f ~= nil
+local function pick(v)
+	if type(v) == "table" then v = v[1] or v.Title end
+	return v
 end
 
-local rayParams = RaycastParams.new()
-rayParams.FilterType = Enum.RaycastFilterType.Exclude
-rayParams.IgnoreWater = true
-rayParams.RespectCanCollide = true
+local function root()
+	local c = player.Character
+	return c and c:FindFirstChild("HumanoidRootPart")
+end
 
-local Nav = {
-	R = 2.3, R0 = 2.3, Rmin = 1.5,
-	overlap = OverlapParams.new(),
-	inc = RaycastParams.new(),
-	doorOverlap = OverlapParams.new(),
-	doorWalls = false,
-	virtual = {},
-	hard = setmetatable({}, { __mode = "k" }),
-	hardN = 0,
-	lift = false,
-	relaxed = false,
-	lastBlock = nil,
-}
-Nav.overlap.FilterType = Enum.RaycastFilterType.Exclude
-Nav.overlap.RespectCanCollide = true
-Nav.overlap.MaxParts = 96
-Nav.inc.FilterType = Enum.RaycastFilterType.Include
-Nav.inc.RespectCanCollide = true
-Nav.inc.IgnoreWater = true
-Nav.doorOverlap.FilterType = Enum.RaycastFilterType.Include
-Nav.doorOverlap.RespectCanCollide = false
-Nav.doorOverlap.MaxParts = 8
-Nav.under = false
+local function live(myId) return runId == myId end
+local function botLive(myId) return BOT.Running and runId == myId end
 
-local function hoverNow() return math.max(V.hover + CONFIG.HoverTrim, 0.2) end
-local function scanUp() return math.max(V.H, 6) end
+local function flatDist(a, b) return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude end
 local function flatUnit(v)
 	local f = Vector3.new(v.X, 0, v.Z)
 	if f.Magnitude < 1e-4 then return nil end
 	return f.Unit
 end
-local function flatDist(a, b) return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude end
-local function rotY(v, ang) return CFrame.Angles(0, ang, 0) * v end
-local function signedAngle(a, b) return math.atan2(a:Cross(b).Y, a:Dot(b)) end
-local function turnToward(cur, want, maxAng)
-	local ang = math.clamp(signedAngle(cur, want), -maxAng, maxAng)
-	return rotY(cur, ang).Unit
-end
 
-local function partTop(p)
-	local cf, s = p.CFrame, p.Size
-	local ey = (math.abs(cf.RightVector.Y) * s.X + math.abs(cf.UpVector.Y) * s.Y + math.abs(cf.LookVector.Y) * s.Z) * 0.5
-	return cf.Position.Y + ey
-end
-
-local function markHard(inst)
-	if not inst or not inst:IsA("BasePart") then return end
-	Nav.hard[inst] = true
-	local m = inst:FindFirstAncestorWhichIsA("Model")
-	for _ = 1, 2 do
-		if not m or m == Workspace or m.Name == "Tiles" or m.Name == "Map" then break end
-		local ds = m:GetDescendants()
-		if #ds > 220 then break end
-		for _, d in ipairs(ds) do
-			if d:IsA("BasePart") and d.CanCollide then Nav.hard[d] = true end
-		end
-		m = m:FindFirstAncestorWhichIsA("Model")
-	end
-	Nav.hardN += 1
-end
-
-local function getSeat()
-	local char = player.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	return hum and hum.SeatPart
-end
 local function isAlive()
-	local char = player.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	return hum ~= nil and hum.Health > 0
-end
-local function isSeatedIn(vehicle)
-	local seat = getSeat()
-	return seat ~= nil and (seat == vehicle or seat:IsDescendantOf(vehicle))
-end
-local function getMyVehicle()
-	local vf = Workspace:FindFirstChild("Vehicles")
-	if not vf then return nil end
-	local v = vf:FindFirstChild(CAR_NAME)
-	if v then return v end
-	local pre, suf = player.Name .. "_", "_" .. CAR_ID
-	for _, c in ipairs(vf:GetChildren()) do
-		if c.Name:sub(1, #pre) == pre and c.Name:sub(-#suf) == suf then return c end
-	end
-	return nil
+	local c = player.Character
+	local h = c and c:FindFirstChildOfClass("Humanoid")
+	return h ~= nil and h.Health > 0
 end
 
-local function collectRoots(model)
-	local seen, list = {}, {}
-	for _, d in ipairs(model:GetDescendants()) do
-		if d:IsA("BasePart") then
-			local r = d.AssemblyRootPart
-			if r and not seen[r] then seen[r] = true list[#list + 1] = r end
-		end
-	end
-	return list
-end
-local function zeroVelocity(roots)
-	for _, r in ipairs(roots) do
-		r.AssemblyLinearVelocity = Vector3.zero
-		r.AssemblyAngularVelocity = Vector3.zero
-	end
+local function restoreChar()
+	local c = player.Character
+	local h = c and c:FindFirstChildOfClass("Humanoid")
+	if h then pcall(function() h.PlatformStand = false h.AutoRotate = true end) end
 end
 
-local underFloor = nil
-local function ensureUnderFloor()
-	local pos = Vector3.new(CONFIG.UnderEntry.X, CONFIG.UnderY - 0.5, CONFIG.UnderEntry.Z)
-	if underFloor and underFloor.Parent then
-		underFloor.Position = pos
-		return
-	end
-	local p = Instance.new("Part")
-	p.Name = "AutoDrive_UnderRoad"
-	p.Anchored = true
-	p.CanCollide = true
-	p.CanQuery = false
-	p.CanTouch = false
-	p.CastShadow = false
-	p.Transparency = 1
-	p.Size = Vector3.new(30000, 1, 30000)
-	p.Position = pos
-	p.Parent = Workspace
-	underFloor = p
-end
-local function removeUnderFloor()
-	if underFloor then underFloor:Destroy() underFloor = nil end
+local function setAnchor(on)
+	local r = root()
+	if r then pcall(function() r.Anchored = on end) end
 end
 
-local function getIntoVehicle()
-	local car = getMyVehicle()
-	if not car then
-		warn("ไม่พบรถ " .. CAR_NAME .. " ใน workspace.Vehicles")
-		return nil
-	end
-	local seat = car:FindFirstChild("DriverSeat", true)
-		or car:FindFirstChildWhichIsA("Seat", true)
-		or car:FindFirstChildWhichIsA("VehicleSeat", true)
-	if not seat then
-		warn("ไม่พบเบาะนั่งในรถ " .. CAR_NAME)
-		return nil
-	end
-	local character = player.Character
-	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-	if not humanoid or humanoid.Health <= 0 then return nil end
-
-	local rootPart = character:FindFirstChild("HumanoidRootPart")
-	if rootPart and seat:IsA("BasePart") then
-		rootPart.CFrame = seat.CFrame * CFrame.new(0, 2, 0)
-	end
-	seat:Sit(humanoid)
-
-	local t0 = os.clock()
-	while os.clock() - t0 < 3 do
-		if humanoid.SeatPart then return car end
-		task.wait(0.1)
-	end
-	return humanoid.SeatPart and car or nil
-end
-
-local function ensureInCar()
-	local v = getMyVehicle()
-	if v and isSeatedIn(v) then return v end
-	local car = getIntoVehicle()
-	if car and isSeatedIn(car) then return car end
-	return nil
-end
-
-local function exitSeat()
-	local char = player.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not hum then return false end
-	if not hum.SeatPart then return true end
-	print("[AutoDrive] ลงจากรถ...")
-	for _ = 1, 3 do
-		pcall(function()
-			hum.Sit = false
-			hum:ChangeState(Enum.HumanoidStateType.Jumping)
-		end)
-		for _ = 1, 15 do
-			if not hum.SeatPart then return true end
-			task.wait(0.08)
-		end
-	end
-	return hum.SeatPart == nil
-end
-
-local function localExtents(vehicle)
-	local inv = vehicle:GetPivot():Inverse()
-	local mn = Vector3.new(math.huge, math.huge, math.huge)
-	local mx = Vector3.new(-math.huge, -math.huge, -math.huge)
-	for _, part in ipairs(vehicle:GetDescendants()) do
-		if part:IsA("BasePart") and not (part.Transparency >= 1 and not part.CanCollide) then
-			local cf = inv * part.CFrame
-			local hs = part.Size * 0.5
-			local x, y, z, r00, r01, r02, r10, r11, r12, r20, r21, r22 = cf:GetComponents()
-			local ex = math.abs(r00) * hs.X + math.abs(r01) * hs.Y + math.abs(r02) * hs.Z
-			local ey = math.abs(r10) * hs.X + math.abs(r11) * hs.Y + math.abs(r12) * hs.Z
-			local ez = math.abs(r20) * hs.X + math.abs(r21) * hs.Y + math.abs(r22) * hs.Z
-			mn = Vector3.new(math.min(mn.X, x - ex), math.min(mn.Y, y - ey), math.min(mn.Z, z - ez))
-			mx = Vector3.new(math.max(mx.X, x + ex), math.max(mx.Y, y + ey), math.max(mx.Z, z + ez))
-		end
-	end
-	if mn.X == math.huge then return Vector3.new(4, 4, 6), nil end
-	return mx - mn, mn
-end
-
-local function autoYaw(vehicle, ext)
-	local seat = getSeat()
-	if seat and (seat == vehicle or seat:IsDescendantOf(vehicle)) then
-		local f = vehicle:GetPivot():VectorToObjectSpace(seat.CFrame.LookVector)
-		if Vector3.new(f.X, 0, f.Z).Magnitude > 0.4 then
-			local th = math.atan2(f.X, -f.Z)
-			return (math.floor(math.deg(th) / 90 + 0.5) * 90) % 360
-		end
-	end
-	return (ext.X > ext.Z) and 90 or 0
-end
-
-local doorSet, doorOuter, doorList, doorScanT = {}, {}, {}, -1000
-local activeDoors = nil
-local DOOR_MODELS = { DoorSystem = true, InteriorDoor = true }
-local function scanDoors(force)
-	if not force and os.clock() - doorScanT < 20 then return end
-	doorScanT = os.clock()
-	local map = Workspace:FindFirstChild("Map")
-	local root = (map and map:FindFirstChild("Tiles")) or Workspace
-	local set, outer = {}, {}
-	for i, d in ipairs(root:GetDescendants()) do
-		if d:IsA("Model") then
-			if DOOR_MODELS[d.Name] then
-				for _, c in ipairs(d:GetDescendants()) do
-					if c:IsA("BasePart") and math.max(c.Size.X, c.Size.Y, c.Size.Z) < 14 then
-						set[c] = true
-						if d.Name == "DoorSystem" then outer[c] = true end
-					end
-				end
-			elseif d.Name == "Garagedoor" then
-				local first = d:FindFirstChildWhichIsA("BasePart", true)
-				if first then markHard(first) end
-			end
-		elseif d:IsA("BasePart") and d.Name == "DoorCollisionPart" then
-			set[d] = true
-			outer[d] = true
-		end
-		if i % 20000 == 0 then task.wait() end
-	end
-	local list = {}
-	for p in pairs(set) do list[#list + 1] = p end
-	doorSet, doorOuter, doorList = set, outer, list
-end
-
-local function buildIgnore(extraModel)
-	local ignore = {}
-	if extraModel then table.insert(ignore, extraModel) end
-	for _, pl in ipairs(Players:GetPlayers()) do
-		if pl.Character then table.insert(ignore, pl.Character) end
-	end
-	local vf = Workspace:FindFirstChild("AutoDrive_PathLine")
-	if vf then table.insert(ignore, vf) end
-	return ignore
-end
-
-local ignoreProvider = nil
-
-local function applyIgnore(ignore)
-	Nav.overlap.FilterDescendantsInstances = ignore
-	scanDoors()
-	if isFoot and CONFIG.ThroughDoors then
-		activeDoors = doorSet
-		Nav.doorWalls = false
-		local ex = table.clone(ignore)
-		for d in pairs(doorSet) do ex[#ex + 1] = d end
-		rayParams.FilterDescendantsInstances = ex
-	else
-		activeDoors = nil
-		rayParams.FilterDescendantsInstances = ignore
-		Nav.doorWalls = #doorList > 0
-		if Nav.doorWalls then
-			Nav.doorOverlap.FilterDescendantsInstances = doorList
-		end
-	end
-end
-
-local function refreshIgnore()
-	if ignoreProvider then applyIgnore(ignoreProvider()) end
-end
-
-local function prepareVehicle(vehicle)
-	isFoot = false
-	local pivot = vehicle:GetPivot()
-	local ext, mnv = localExtents(vehicle)
-	V.L = math.max(ext.X, ext.Z)
-	V.W = math.clamp(math.min(ext.X, ext.Z) + 0.5, 2, 10)
-	V.H = math.clamp(ext.Y, 3, 14)
-
-	ignoreProvider = function() return buildIgnore(vehicle) end
-	refreshIgnore()
-	Nav.R0 = math.clamp(math.max(V.W * 0.5, V.L * 0.3) + CONFIG.Clearance, 1.5, 7)
-	Nav.Rmin = math.clamp(V.W * 0.5 + 0.2, 1.2, Nav.R0)
-	Nav.R = Nav.R0
-	Nav.lift = CONFIG.LiftEnabled and not Nav.under
-
-	if not Nav.under then
-		local g0 = Workspace:Raycast(pivot.Position + Vector3.new(0, 3, 0), Vector3.new(0, -300, 0), rayParams)
-		local rayH = g0 and (pivot.Position.Y - g0.Position.Y) or nil
-		local geoH = (mnv and mnv.Y < -0.2) and -mnv.Y or nil
-		local h0 = (rayH and geoH) and math.min(rayH, geoH) or rayH or geoH or 3
-		V.hover = math.clamp(h0, 0.5, 14)
-	end
-
-	yawOffset = autoYaw(vehicle, ext)
-end
-
-local function prepareFoot()
-	local char = player.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	if not hrp then return false end
-	isFoot = true
-	V.L, V.W, V.H = 2, 2.5, 5.5
-	ignoreProvider = function()
-		local ign = buildIgnore(char)
-		local v = getMyVehicle()
-		if v then table.insert(ign, v) end
-		local map = Workspace:FindFirstChild("Map")
-		local vb = map and map:FindFirstChild("VehicleBlockers")
-		if vb then table.insert(ign, vb) end
-		return ign
-	end
-	refreshIgnore()
-	Nav.R0 = math.clamp(0.8 + CONFIG.Clearance, 1.3, 4)
-	Nav.Rmin = 1.25
-	Nav.R = Nav.R0
-	Nav.lift = false
-	local g0 = Workspace:Raycast(hrp.Position, Vector3.new(0, -30, 0), rayParams)
-	V.hover = g0 and math.clamp(hrp.Position.Y - g0.Position.Y, 1.5, 6) or 3
-	yawOffset = 0
-	return true
-end
-
-local function floorAt(x, z, refY)
-	if Nav.under then return CONFIG.UnderY end
-	local up = CONFIG.MaxStep + 1.2
-	local r = Workspace:Raycast(Vector3.new(x, refY + up, z), Vector3.new(0, -(up + CONFIG.MaxDropCell), 0), rayParams)
-	if r and r.Normal.Y >= 0.55 then return r.Position.Y end
-	return nil
-end
-
-local function virtualBlocked(x, z)
-	local vb = Nav.virtual
-	if #vb == 0 then return false end
-	local now = os.clock()
-	local rr = Nav.R * 0.5
-	for i = #vb, 1, -1 do
-		local b = vb[i]
-		if now > b.exp then
-			table.remove(vb, i)
-		else
-			local dx, dz = x - b.x, z - b.z
-			local lim = b.r + rr
-			if dx * dx + dz * dz < lim * lim then return true end
-		end
-	end
-	return false
-end
-
-local function isFlatSlab(p)
-	local sz, cf = p.Size, p.CFrame
-	local mn = math.min(sz.X, sz.Y, sz.Z)
-	if sz.Y <= mn + 1e-3 then return math.abs(cf.UpVector.Y) > 0.7 end
-	if sz.X <= mn + 1e-3 then return math.abs(cf.RightVector.Y) > 0.7 end
-	return math.abs(cf.LookVector.Y) > 0.7
-end
-
-local function volumeFree(x, z, floorY, dir)
-	Nav.lastBlock = nil
-	if virtualBlocked(x, z) then return false end
-	local R = Nav.R
-	local flat = dir and flatUnit(dir) or nil
-	local ax, az = R, R
-	if flat then
-		ax = V.W * 0.5 + CONFIG.BodyPad
-		az = V.L * 0.5 + CONFIG.BodyPad
-	end
-
-	if Nav.doorWalls and not Nav.under then
-		local dLow = floorY + 0.4
-		local dHigh = floorY + math.max(V.H, CONFIG.MaxStep + 1.5)
-		local dc = Vector3.new(x, (dLow + dHigh) * 0.5, z)
-		local dcf = flat and CFrame.lookAt(dc, dc + flat) or CFrame.new(dc)
-		local dparts = Workspace:GetPartBoundsInBox(dcf, Vector3.new(ax * 2, dHigh - dLow, az * 2), Nav.doorOverlap)
-		if #dparts > 0 then
-			Nav.lastBlock = dparts[1]
-			return false
-		end
-	end
-
-	local yLow = floorY + (Nav.under and 0.3 or CONFIG.MaxStep)
-	local yHigh = floorY + (Nav.under and math.clamp(V.H, 3, 8) or math.max(V.H, CONFIG.MaxStep + 1.5))
-	local hBox = yHigh - yLow
-	local ymid = (yLow + yHigh) * 0.5
-	local center = Vector3.new(x, ymid, z)
-	local cf = flat and CFrame.lookAt(center, center + flat) or CFrame.new(center)
-	local parts = Workspace:GetPartBoundsInBox(cf, Vector3.new(ax * 2, hBox, az * 2), Nav.overlap)
-	if #parts == 0 then return true end
-
-	local doors = activeDoors
-	local lift = Nav.lift
-	local liftMax = CONFIG.LiftMax
-	local big
-	for _, p in ipairs(parts) do
-		if not (doors and doors[p]) then
-			if Nav.hard[p] then
-				Nav.lastBlock = p
-				return false
-			end
-			local skipLake = Nav.under and string.find(string.lower(p.Name), "lake", 1, true) ~= nil
-			if not skipLake and not (lift and (partTop(p) - floorY) <= liftMax) then
-				local sz = p.Size
-				if math.max(sz.X, sz.Y, sz.Z) < 6 then Nav.lastBlock = p return false end
-				if p.ClassName == "Part" and p.Shape == Enum.PartType.Block then Nav.lastBlock = p return false end
-				if math.min(sz.X, sz.Y, sz.Z) < CONFIG.ThinSize and not isFlatSlab(p) then Nav.lastBlock = p return false end
-				if not big then big = {} end
-				big[#big + 1] = p
-			end
-		end
-	end
-	if not big then return true end
-
-	Nav.inc.FilterDescendantsInstances = big
-	local function hit(lx, ly, lz, dx, dy, dz)
-		local o = cf:PointToWorldSpace(Vector3.new(lx, ly, lz))
-		local d = cf:VectorToWorldSpace(Vector3.new(dx, dy, dz))
-		return Workspace:Raycast(o, d, Nav.inc) ~= nil
-	end
-	local yLo, yHi = -hBox * 0.5 + 0.3, hBox * 0.5 - 0.3
-	for _, ly in ipairs({ yLo, yHi }) do
-		for i = 0, 7 do
-			local a = i * (math.pi / 4)
-			local cx, cz = math.cos(a) * ax, math.sin(a) * az
-			if hit(0, ly, 0, cx, 0, cz) or hit(cx, ly, cz, -cx, 0, -cz) then
-				Nav.lastBlock = big[1]
-				return false
-			end
-		end
-	end
-	local ax2, az2 = ax * 2, az * 2
-	for _, ly in ipairs({ yLo, 0, yHi }) do
-		if hit(-ax, ly, -az, ax2, 0, 0) or hit(-ax, ly, az, ax2, 0, 0)
-			or hit(-ax, ly, -az, 0, 0, az2) or hit(ax, ly, -az, 0, 0, az2) then
-			Nav.lastBlock = big[1]
-			return false
-		end
-	end
-	local gx, gz = ax * 0.5, az * 0.5
-	for i = -2, 2 do
-		for j = -2, 2 do
-			if hit(i * gx, hBox * 0.5, j * gz, 0, -hBox, 0) then
-				Nav.lastBlock = big[1]
-				return false
-			end
-		end
-	end
-	return true
-end
-
-local function segmentFree(p, q)
-	local dx, dz = q.X - p.X, q.Z - p.Z
-	local len = math.sqrt(dx * dx + dz * dz)
-	if len < 1e-3 then return true end
-	local ux, uz = dx / len, dz / len
-	local step = CONFIG.NavCell * 0.75
-	local t, y = step, p.Y
-	while t < len do
-		local x, z = p.X + ux * t, p.Z + uz * t
-		local f = floorAt(x, z, y)
-		if not f then return false end
-		if f - y > CONFIG.MaxStep + 0.3 or y - f > CONFIG.MaxDropCell then return false end
-		if not volumeFree(x, z, f) then return false end
-		y = f
-		t += step
-	end
-	return true
-end
-
-local function shortcut(points)
-	if #points <= 2 then return points end
-	local out = { points[1] }
-	local i = 1
-	while i < #points do
-		local j = math.min(#points, i + 30)
-		while j > i + 1 and not segmentFree(points[i], points[j]) do j -= 1 end
-		out[#out + 1] = points[j]
-		i = j
-	end
-	return out
-end
-
-local function heapPush(h, k, f)
-	local n = h.n + 1
-	h.n = n
-	h.k[n], h.f[n] = k, f
-	while n > 1 do
-		local p = math.floor(n / 2)
-		if h.f[p] <= h.f[n] then break end
-		h.k[p], h.k[n] = h.k[n], h.k[p]
-		h.f[p], h.f[n] = h.f[n], h.f[p]
-		n = p
-	end
-end
-local function heapPop(h)
-	local k = h.k[1]
-	local n = h.n
-	h.k[1], h.f[1] = h.k[n], h.f[n]
-	h.k[n], h.f[n] = nil, nil
-	n = n - 1
-	h.n = n
-	local i = 1
-	while true do
-		local l, r, s = i * 2, i * 2 + 1, i
-		if l <= n and h.f[l] < h.f[s] then s = l end
-		if r <= n and h.f[r] < h.f[s] then s = r end
-		if s == i then break end
-		h.k[s], h.k[i] = h.k[i], h.k[s]
-		h.f[s], h.f[i] = h.f[i], h.f[s]
-		i = s
-	end
-	return k
-end
-
-local DIRS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }
-
-local function aStar(a, b, pad, cell, maxNodes, abort)
-	local minX = math.min(a.X, b.X) - pad
-	local minZ = math.min(a.Z, b.Z) - pad
-	local maxX = math.max(a.X, b.X) + pad
-	local maxZ = math.max(a.Z, b.Z) + pad
-	local nx = math.floor((maxX - minX) / cell) + 1
-	local nz = math.floor((maxZ - minZ) / cell) + 1
-	if nx * nz > 60000 then return nil end
-	local function toCell(x, z)
-		return math.floor((x - minX) / cell + 0.5), math.floor((z - minZ) / cell + 0.5)
-	end
-	local six, siz = toCell(a.X, a.Z)
-	local gix, giz = toCell(b.X, b.Z)
-	local gY, gCost, parent, closed = {}, {}, {}, {}
-	local heap = { k = {}, f = {}, n = 0 }
-	local function h(ix, iz)
-		local dx, dz = math.abs(ix - gix), math.abs(iz - giz)
-		return (math.max(dx, dz) + 0.4142 * math.min(dx, dz)) * cell
-	end
-	local startKey = six * nz + siz
-	gY[startKey] = a.Y
-	gCost[startKey] = 0
-	heapPush(heap, startKey, h(six, siz) * 1.1)
-	local function evalCell(jx, jz, refY)
-		local key = jx * nz + jz
-		local v = gY[key]
-		if v == nil then
-			local x, z = minX + jx * cell, minZ + jz * cell
-			local f = floorAt(x, z, refY)
-			if f and volumeFree(x, z, f) then v = f else v = false end
-			gY[key] = v
-		end
-		return v
-	end
-	local best, bestD = startKey, flatDist(a, b)
-	local goalR = cell * 1.6
-	local coarseCell = cell > Nav.R * 1.3
-	local expansions = 0
-	local function build(k)
-		local list = {}
-		while k do
-			local ix = math.floor(k / nz)
-			local iz = k - ix * nz
-			list[#list + 1] = Vector3.new(minX + ix * cell, gY[k], minZ + iz * cell)
-			k = parent[k]
-		end
-		local out = {}
-		for i = #list, 1, -1 do out[#out + 1] = list[i] end
-		out[1] = a
-		return out
-	end
-	while heap.n > 0 do
-		local k = heapPop(heap)
-		if not closed[k] then
-			closed[k] = true
-			expansions += 1
-			local ix = math.floor(k / nz)
-			local iz = k - ix * nz
-			local x, z = minX + ix * cell, minZ + iz * cell
-			local dg = math.sqrt((x - b.X) ^ 2 + (z - b.Z) ^ 2)
-			if dg <= goalR then
-				local path = build(k)
-				path[#path + 1] = b
-				return path, false
-			end
-			if dg < bestD then best, bestD = k, dg end
-			if expansions > maxNodes then break end
-			if expansions % 80 == 0 then
-				task.wait()
-				if abort and abort() then return nil end
-			end
-			local refY = gY[k]
-			for _, d in ipairs(DIRS) do
-				local jx, jz = ix + d[1], iz + d[2]
-				if jx >= 0 and jx < nx and jz >= 0 and jz < nz then
-					local nk = jx * nz + jz
-					if not closed[nk] then
-						local fy = evalCell(jx, jz, refY)
-						if fy then
-							local dy = fy - refY
-							if dy <= CONFIG.MaxStep + 0.3 and -dy <= CONFIG.MaxDropCell then
-								local ok = true
-								local diag = d[1] ~= 0 and d[2] ~= 0
-								if diag then
-									ok = (evalCell(ix + d[1], iz, refY) and evalCell(ix, iz + d[2], refY)) and true or false
-								end
-								if ok and coarseCell then
-									local mx = minX + (ix + jx) * 0.5 * cell
-									local mz = minZ + (iz + jz) * 0.5 * cell
-									local mf = floorAt(mx, mz, refY)
-									ok = mf ~= nil and math.abs(mf - refY) <= CONFIG.MaxStep + 0.3 and volumeFree(mx, mz, mf)
-								end
-								if ok then
-									local ng = gCost[k] + cell * (diag and 1.4142 or 1)
-									if not gCost[nk] or ng < gCost[nk] then
-										gCost[nk] = ng
-										parent[nk] = k
-										heapPush(heap, nk, ng + h(jx, jz) * 1.1)
-									end
-								end
-							end
-						end
-					end
-				end
-			end
-		end
-	end
-	if best ~= startKey then return build(best), true end
-	return nil
-end
-
-local function planDetour(a, b, allowPartial, abort, wide)
-	local cell = CONFIG.NavCell
-	local dist = flatDist(a, b)
-	local tries
-	if wide then
-		tries = {
-			{ pad = 100, cell = math.max(cell, 3), nodes = CONFIG.NavMaxNodes * 3 },
-			{ pad = 180, cell = math.max(cell, 5), nodes = CONFIG.NavMaxNodes * 4 },
-			{ pad = 260, cell = math.max(cell, 8), nodes = CONFIG.NavMaxNodes * 5 },
-		}
-	elseif dist > 150 then
-		tries = {
-			{ pad = 40, cell = math.max(cell, 3.5), nodes = CONFIG.NavMaxNodes * 2 },
-			{ pad = 90, cell = math.max(cell, 5), nodes = CONFIG.NavMaxNodes * 2 },
-			{ pad = 160, cell = math.max(cell, 7), nodes = CONFIG.NavMaxNodes * 3 },
-		}
-	else
-		tries = {
-			{ pad = math.max(18, dist * 0.3), cell = cell, nodes = CONFIG.NavMaxNodes },
-			{ pad = math.max(40, dist * 0.7), cell = cell * 1.5, nodes = CONFIG.NavMaxNodes * 1.5 },
-		}
-	end
-	local bestPartial, bestPartialD
-	for _, t in ipairs(tries) do
-		local path, partial = aStar(a, b, t.pad, t.cell, t.nodes, abort)
-		if abort and abort() then return nil end
-		if path and not partial then return shortcut(path), false end
-		if path and partial then
-			local d = flatDist(path[#path], b)
-			if not bestPartialD or d < bestPartialD then bestPartial, bestPartialD = path, d end
-		end
-	end
-	if allowPartial and bestPartial then return shortcut(bestPartial), true end
-	return nil
-end
-
-local function refineRoute(coarse, abort)
-	local cell = CONFIG.NavCell
-	local info = { partial = false, unresolved = 0, repaired = 0 }
-	local samples = {}
-	for i = 1, #coarse - 1 do
-		local a, b = coarse[i], coarse[i + 1]
-		local dx, dz = b.X - a.X, b.Z - a.Z
-		local len = math.sqrt(dx * dx + dz * dz)
-		if len > 0.01 then
-			local n = math.floor(len / cell)
-			for k = 1, n do
-				local t = (k * cell) / len
-				if t < 0.999 then samples[#samples + 1] = { X = a.X + dx * t, Z = a.Z + dz * t } end
-			end
-			samples[#samples + 1] = { X = b.X, Z = b.Z }
-		end
-	end
-	local N = #samples
-	if N == 0 then return { coarse[1], coarse[#coarse] }, info end
-	local pts = { coarse[1] }
-	local lastY = coarse[1].Y
-	local finalPt = coarse[#coarse]
-	local i, processed = 1, 0
-	local function sampleFloor(s)
-		local f = floorAt(s.X, s.Z, lastY)
-		if f and f - lastY <= CONFIG.MaxStep + 0.3 and lastY - f <= CONFIG.MaxDropCell and volumeFree(s.X, s.Z, f) then
-			return f
-		end
-		return nil
-	end
-	while i <= N do
-		local s = samples[i]
-		local f = sampleFloor(s)
-		if f then
-			pts[#pts + 1] = Vector3.new(s.X, f, s.Z)
-			lastY = f
-			i += 1
-		else
-			local found, foundY
-			for j = i + 1, math.min(N, i + 30) do
-				local fj = sampleFloor(samples[j])
-				if fj then found, foundY = j, fj break end
-			end
-			local target = found and Vector3.new(samples[found].X, foundY, samples[found].Z)
-				or Vector3.new(finalPt.X, finalPt.Y, finalPt.Z)
-			local from = pts[#pts]
-			local seg, partial = planDetour(from, target, found == nil, abort)
-			if abort and abort() then return nil end
-			if not seg then
-				seg, partial = planDetour(from, target, true, abort, true)
-				if abort and abort() then return nil end
-			end
-			if seg and #seg >= 2 then
-				for k = 2, #seg do pts[#pts + 1] = seg[k] end
-				lastY = seg[#seg].Y
-				info.repaired += 1
-				if partial then info.partial = true return pts, info end
-			else
-				info.unresolved += 1
-				pts[#pts + 1] = target
-				lastY = target.Y
-			end
-			i = (found or N) + 1
-		end
-		processed += 1
-		if processed % 60 == 0 then
-			task.wait()
-			if abort and abort() then return nil end
-		end
-	end
-	if flatDist(pts[#pts], finalPt) > 0.3 then pts[#pts + 1] = finalPt end
-	return pts, info
-end
-
-local function computeCoarse(from, to)
-	local ok, path = pcall(function()
-		local p = PathfindingService:CreatePath({
-			AgentRadius = math.clamp(V.W * 0.5 + 0.4, 1.5, 6),
-			AgentHeight = math.clamp(V.H + 0.5, 5, 14),
-			AgentCanJump = false,
-			AgentCanClimb = false,
-			WaypointSpacing = math.huge,
-		})
-		p:ComputeAsync(from, to)
-		return p
-	end)
-	if not ok or not path or path.Status ~= Enum.PathStatus.Success then return nil end
-	local wps = path:GetWaypoints()
-	if #wps < 2 then return nil end
-	local pts = { from }
-	for i = 2, #wps do pts[#pts + 1] = wps[i].Position end
-	pts[#pts + 1] = to
-	return pts
-end
-
-local function sliceCoarse(coarse, horizon)
-	local out, acc = { coarse[1] }, 0
-	for i = 2, #coarse do
-		local a, b = coarse[i - 1], coarse[i]
-		local d = flatDist(a, b)
-		if d > 0.01 and acc + d >= horizon then
-			out[#out + 1] = a:Lerp(b, (horizon - acc) / d)
-			return out, false
-		end
-		acc += d
-		out[#out + 1] = b
-	end
-	return out, true
-end
-
-local function buildPath(points)
-	local pts, cum = { points[1] }, { 0 }
-	for i = 2, #points do
-		local p = points[i]
-		local d = flatDist(p, pts[#pts])
-		if d > 0.5 then
-			pts[#pts + 1] = p
-			cum[#pts] = cum[#pts - 1] + d
-		end
-	end
-	if #pts < 2 then
-		pts[2] = pts[1] + Vector3.new(0, 0, -0.6)
-		cum[2] = 0.6
-	end
-	return { pts = pts, cum = cum, len = cum[#pts], base = 1 }
-end
-
-local function pathAt(path, s)
-	s = math.clamp(s, 0, path.len)
-	local pts, cum = path.pts, path.cum
-	local i = path.base
-	if cum[i] > s then i = 1 end
-	while i < #pts - 1 and cum[i + 1] < s do i += 1 end
-	local a, b = pts[i], pts[i + 1]
-	local segLen = cum[i + 1] - cum[i]
-	local t = segLen > 1e-6 and (s - cum[i]) / segLen or 0
-	return a:Lerp(b, t), flatUnit(b - a) or Vector3.new(0, 0, -1)
-end
-
-local function advanceBase(path, s)
-	while path.base < #path.pts - 1 and path.cum[path.base + 1] < s do
-		path.base += 1
-	end
-end
-
-local function filletPoints(points, radius)
-	if #points < 3 then return points end
-	local out = { points[1] }
-	for i = 2, #points - 1 do
-		local P, A0, C0 = points[i], points[i - 1], points[i + 1]
-		local v1 = Vector3.new(A0.X - P.X, 0, A0.Z - P.Z)
-		local v2 = Vector3.new(C0.X - P.X, 0, C0.Z - P.Z)
-		local l1, l2 = v1.Magnitude, v2.Magnitude
-		if l1 < 0.5 or l2 < 0.5 then
-			out[#out + 1] = P
-		else
-			local d = math.min(radius, l1 * 0.5, l2 * 0.5)
-			local placed = false
-			while d >= 0.8 do
-				local A = P + v1.Unit * d
-				local C = P + v2.Unit * d
-				local curve, ok = {}, true
-				for k = 0, 4 do
-					local t = k / 4
-					local pt = A:Lerp(P, t):Lerp(P:Lerp(C, t), t)
-					if k >= 1 and k <= 3 then
-						local f = floorAt(pt.X, pt.Z, pt.Y)
-						if not f or not volumeFree(pt.X, pt.Z, f) then ok = false break end
-					end
-					curve[#curve + 1] = pt
-				end
-				if ok then
-					for _, c in ipairs(curve) do out[#out + 1] = c end
-					placed = true
-					break
-				end
-				d = d * 0.5
-			end
-			if not placed then out[#out + 1] = P end
-		end
-	end
-	out[#out + 1] = points[#points]
-	return out
-end
-
-local function simplify(points)
-	if #points <= 2 then return points end
-	local out = { points[1] }
-	for i = 2, #points - 1 do
-		local a, b, c = out[#out], points[i], points[i + 1]
-		local d1, d2 = flatUnit(b - a), flatUnit(c - b)
-		if d1 and d2 then
-			if math.abs(signedAngle(d1, d2)) > math.rad(1.5) or flatDist(a, b) > 8 then
-				out[#out + 1] = b
-			end
-		end
-	end
-	out[#out + 1] = points[#points]
-	return out
-end
-
-local function finalizePath(points)
-	local pts = simplify(points)
-	pts = filletPoints(pts, math.clamp(Nav.R * 1.5, 2, 6))
-	return buildPath(pts)
-end
-
-local function useOriented()
-	return CONFIG.HardMode and not isFoot and not Nav.relaxed
-end
-
-local function validatePath(path)
-	if not useOriented() then return nil end
-	local lastY = path.pts[1].Y
-	local s = 4
-	while s < path.len - 1 do
-		local p, dir = pathAt(path, s)
-		local f = floorAt(p.X, p.Z, lastY)
-		if f then
-			if not volumeFree(p.X, p.Z, f, dir) then
-				return s, p, Nav.lastBlock
-			end
-			lastY = f
-		end
-		s += 2
-	end
-	return nil
-end
-
-local function nearestFree(from, maxR, useR)
-	local saved = Nav.R
-	Nav.R = useR or Nav.Rmin
-	for r = 2, maxR, 2 do
-		for i = 0, 11 do
-			local a = i * math.pi / 6 + r * 0.37
-			local x, z = from.X + math.cos(a) * r, from.Z + math.sin(a) * r
-			local f = floorAt(x, z, from.Y)
-			if f and volumeFree(x, z, f) then
-				Nav.R = saved
-				return Vector3.new(x, f, z)
-			end
-		end
-	end
-	Nav.R = saved
-	return nil
-end
-
-local function markHardAhead(pos, dir)
-	if not dir then return 0 end
-	local base = flatUnit(dir)
-	if not base then return 0 end
-	local fl = floorAt(pos.X, pos.Z, pos.Y) or (pos.Y - hoverNow())
-	local reach = V.L * 0.5 + 4
-	local n = 0
-	for _, ang in ipairs({ 0, 0.35, -0.35, 0.7, -0.7 }) do
-		local d = rotY(base, ang)
-		for _, h in ipairs({ 1.8, 3.5 }) do
-			local r = Workspace:Raycast(Vector3.new(pos.X, fl + h, pos.Z), d * reach, rayParams)
-			if r and r.Instance and not Nav.hard[r.Instance] then
-				markHard(r.Instance)
-				print("[AutoDrive] ล็อกกำแพง: " .. r.Instance:GetFullName())
-				n += 1
-			end
-		end
-	end
-	return n
-end
-
-local lineFolder, lineSegs = nil, {}
-local currentPath, currentTarget = nil, nil
-
-local function clearLine()
-	if lineFolder then lineFolder:Destroy() lineFolder = nil end
-	lineSegs = {}
-end
-
-local function drawLine(path, target)
-	clearLine()
-	currentPath, currentTarget = path, target
-	if not showLine then return end
-	lineFolder = Instance.new("Folder")
-	lineFolder.Name = "AutoDrive_PathLine"
-	lineFolder.Parent = Workspace
-
-	local function mk(size, cf, color, transp, shape)
-		local p = Instance.new("Part")
-		p.Anchored = true
-		p.CanCollide = false
-		p.CanQuery = false
-		p.CanTouch = false
-		p.CastShadow = false
-		p.Material = Enum.Material.Neon
-		p.Color = color
-		p.Transparency = transp
-		p.Size = size
-		p.CFrame = cf
-		if shape then p.Shape = shape end
-		p.Parent = lineFolder
-		return p
-	end
-
-	local up = Vector3.new(0, 1.2, 0)
-	local pts = path.pts
-	for i = 1, #pts - 1 do
-		local a, b = pts[i] + up, pts[i + 1] + up
-		local len = (b - a).Magnitude
-		if len > 0.05 then
-			local seg = mk(Vector3.new(0.5, 0.5, len), CFrame.lookAt((a + b) / 2, b), Color3.fromRGB(0, 230, 255), 0.15)
-			lineSegs[#lineSegs + 1] = { part = seg, endCum = path.cum[i + 1] }
-		end
-	end
-	mk(Vector3.new(1, 70, 1), CFrame.new(target + Vector3.new(0, 35, 0)), Color3.fromRGB(255, 220, 60), 0.4)
-	mk(Vector3.new(4, 4, 4), CFrame.new(target + Vector3.new(0, 2, 0)), Color3.fromRGB(255, 220, 60), 0.3, Enum.PartType.Ball)
-end
-
-local function trimLine(s)
-	while lineSegs[1] and lineSegs[1].endCum < s - 2 do
-		lineSegs[1].part:Destroy()
-		table.remove(lineSegs, 1)
-	end
-end
-
-local function makeActor(foot)
-	if foot then
-		local char = player.Character
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if not hrp then return nil end
-		return {
-			model = char,
-			seatVehicle = nil,
-			pivot = function() return hrp.CFrame end,
-			set = function(cf)
-				hrp.CFrame = cf
-				hrp.AssemblyLinearVelocity = Vector3.zero
-				hrp.AssemblyAngularVelocity = Vector3.zero
-			end,
-		}
-	end
-	local v = getMyVehicle()
-	if not v then return nil end
-	local roots = collectRoots(v)
-	local lastPos, lastT = nil, nil
-	return {
-		model = v,
-		seatVehicle = v,
-		pivot = function() return v:GetPivot() end,
-		set = function(cf)
-			v:PivotTo(cf)
-			if Nav.under then
-				local now = os.clock()
-				local dt = math.max(now - (lastT or now), 1 / 240)
-				local vel = (cf.Position - (lastPos or cf.Position)) / dt
-				local cap = math.max(CONFIG.Speed, 10) * 1.15
-				if vel.Magnitude > cap then vel = vel.Unit * cap end
-				for _, r in ipairs(roots) do
-					r.AssemblyLinearVelocity = vel
-					r.AssemblyAngularVelocity = Vector3.zero
-				end
-				lastPos, lastT = cf.Position, now
-			else
-				zeroVelocity(roots)
-			end
-		end,
-	}
-end
-
-local LEAD = 0.05
-
-local function scanAhead(path, s0, dist, y0)
-	local saved = Nav.R
-	Nav.R = math.max(Nav.Rmin, saved * 0.88)
-	local oriented = useOriented()
-	local lastY, s = y0, s0
-	local sEnd = math.min(s0 + dist, path.len)
-	local blockedAt = nil
-	while s < sEnd do
-		s = math.min(s + CONFIG.GuardStep, sEnd)
-		local p, dir = pathAt(path, s)
-		local f = floorAt(p.X, p.Z, lastY)
-		if not f or not volumeFree(p.X, p.Z, f, oriented and dir or nil) then
-			blockedAt = s - s0
-			break
-		end
-		lastY = f
-	end
-	Nav.R = saved
-	return blockedAt
-end
-
-local function groundCol(x, z, alt)
-	if Nav.under then return CONFIG.UnderY end
-	local s = alt + scanUp()
-	local r = Workspace:Raycast(Vector3.new(x, s, z), Vector3.new(0, -3000, 0), rayParams)
-	local g1 = r and r.Position.Y or nil
-	if Nav.lift then
-		local r2 = Workspace:Raycast(Vector3.new(x, s + CONFIG.LiftMax, z), Vector3.new(0, -3000, 0), rayParams)
-		local g2 = r2 and r2.Position.Y or nil
-		if g2 and g1 and g2 > g1 and g2 - g1 <= CONFIG.LiftMax + 0.5 then return g2 end
-		return g1 or g2
-	end
-	return g1
-end
-
-local function groundBody(p, hd, alt, lite)
-	local best = groundCol(p.X, p.Z, alt)
-	if isFoot then return best end
-	local sd = Vector3.new(-hd.Z, 0, hd.X)
-	local hl, hw = V.L * 0.5, V.W * 0.5 + 0.3
-	local offs
-	if lite then
-		offs = { sd * hw, sd * -hw }
-	else
-		offs = { hd * hl, hd * -hl, sd * hw, sd * -hw }
-	end
-	for _, o in ipairs(offs) do
-		local g = groundCol(p.X + o.X, p.Z + o.Z, alt)
-		if g and (not best or g > best) then best = g end
-	end
-	return best
-end
-
-local function sweepBlock(fromPos, toPos, heading, hv)
-	if not hasBlockcast then return nil end
-	local low = Nav.under and 0.25 or CONFIG.CastLow
-	local h = math.max(V.H - low, 1.5)
-	local center = Vector3.new(fromPos.X, fromPos.Y - hv + low + h * 0.5, fromPos.Z)
-	local hd = Vector3.new(heading.X, 0, heading.Z)
-	if hd.Magnitude < 1e-3 then return nil end
-	hd = hd.Unit
-	local cf = CFrame.lookAt(center, center + hd)
-	local size = Vector3.new(V.W + CONFIG.BodyPad, h, V.L + CONFIG.BodyPad)
-	local dir = (toPos - fromPos) + hd * 0.6
-	local ok, r = pcall(function() return Workspace:Blockcast(cf, size, dir, rayParams) end)
-	if ok then return r end
-	return nil
-end
-
-local function driveRoute(actor, path, guard, myId, isFinal)
-	local pivot = actor.pivot()
-	local planS, planAlt = 0, pivot.Position.Y
-	local _, t0 = pathAt(path, 0)
-	local heading = flatUnit((pivot * CFrame.Angles(0, -math.rad(yawOffset), 0)).LookVector) or t0
-	local pitchS = 0
-	local result, extra = "stopped", nil
-	local tween, unseatedAt
-	local blockedCount, guardT = 0, 0
-	local stuckPos, stuckT = pivot.Position, os.clock()
-	local endGap = isFinal and 1 or math.min(14, path.len * 0.25)
-	local crumbs = {}
-
-	local cfv = Instance.new("CFrameValue")
-	cfv.Value = pivot
-	local conn = cfv.Changed:Connect(function(v) actor.set(v) end)
-
-	while true do
-		if runId ~= myId then result = "stopped" break end
-		if not actor.model.Parent then result = "lost" break end
-		if not isAlive() then result = "dead" break end
-		local now = os.clock()
-		if actor.seatVehicle then
-			if isSeatedIn(actor.seatVehicle) then
-				unseatedAt = nil
-			else
-				unseatedAt = unseatedAt or now
-				if now - unseatedAt > 1.5 then result = "unseated" break end
-			end
-		end
-		local cur = actor.pivot()
-		if Nav.under then
-			local minY = CONFIG.UnderY + hoverNow() - 6
-			if cur.Position.Y < minY then
-				local fix = CFrame.new(cur.Position.X, CONFIG.UnderY + hoverNow(), cur.Position.Z) * cur.Rotation
-				actor.set(fix)
-				cfv.Value = fix
-				cur = actor.pivot()
-			end
-		end
-		if (cur.Position - cfv.Value.Position).Magnitude > 20 then result = "replan" break end
-
-		if #crumbs == 0 or (cur.Position - crumbs[#crumbs].Position).Magnitude > 4 then
-			crumbs[#crumbs + 1] = cur
-			if #crumbs > 12 then table.remove(crumbs, 1) end
-		end
-
-		if (cur.Position - stuckPos).Magnitude > 3 then
-			stuckPos, stuckT = cur.Position, now
-		elseif now - stuckT > CONFIG.StuckTime and planS > 5 then
-			local _, tg = pathAt(path, planS)
-			extra = { pos = cur.Position, dir = tg, back = crumbs[math.max(1, #crumbs - 3)] }
-			result = "stuck"
-			break
-		end
-
-		local remaining = path.len - planS
-		if remaining <= endGap then result = "arrived" break end
-
-		local baseSpeed = isFoot and CONFIG.WalkSpeed or CONFIG.Speed
-		local _, t1 = pathAt(path, planS)
-		local _, t2 = pathAt(path, math.min(planS + 14, path.len))
-		local curveAng = math.abs(signedAngle(t1, t2))
-		local speedMul = math.clamp(1 - curveAng / math.rad(100), 0.35, 1)
-		local slow = isFinal and math.clamp(remaining / 25, 0.3, 1) or 1
-		local effSpeed = math.max(baseSpeed * speedMul * slow, 4)
-		local dt = math.clamp(CONFIG.MaxStepLen / effSpeed, 0.04, CONFIG.StepTime)
-		local stepDist = math.min(effSpeed * dt, remaining)
-		local nextS = planS + stepDist
-
-		if guard and now - guardT >= 0.2 then
-			guardT = now
-			local look = math.max(CONFIG.MinLook, baseSpeed * CONFIG.LookAhead)
-			local hitAt = scanAhead(path, planS, look, planAlt - hoverNow())
-			if hitAt then
-				blockedCount += 1
-				if blockedCount >= 2 or hitAt < math.max(8, baseSpeed * 0.4) then
-					result = "replan"
-					break
-				end
-			else
-				blockedCount = 0
-			end
-		end
-
-		local np = pathAt(path, nextS)
-		local _, aheadTan = pathAt(path, math.min(nextS + 3, path.len))
-		local newHeading = turnToward(heading, aheadTan, CONFIG.TurnRate * dt)
-
-		local hv = hoverNow()
-		local margin = isFoot and 0.2 or (CONFIG.Margin + (Nav.lift and CONFIG.LiftClear or 0))
-		if Nav.under then margin = 0 end
-		local hl = isFoot and 0 or V.L * 0.5
-		local gNow = groundBody(np, newHeading, planAlt) or (planAlt - hv)
-		local nextAlt = gNow + hv
-		local lookMax = math.max(24, (Nav.lift and CONFIG.LiftMax or 0) + hl + 6)
-		for d = 3, lookMax, 3 do
-			local p = pathAt(path, math.min(nextS + d, path.len))
-			local g = groundBody(p, newHeading, planAlt, true)
-			if g then
-				nextAlt = math.max(nextAlt, g + hv + margin - math.max(d - hl, 0) * CONFIG.ClimbSlope)
-			end
-		end
-		nextAlt = math.max(nextAlt, planAlt - stepDist * CONFIG.DescendSlope, gNow + hv)
-
-		local sweepBad = false
-		if CONFIG.HardMode and not isFoot then
-			local curPos = cfv.Value.Position
-			for _ = 1, 3 do
-				local nextPos0 = Vector3.new(np.X, nextAlt, np.Z)
-				local r = sweepBlock(curPos, nextPos0, newHeading, hv)
-				if not r or r.Distance < 0.03 or r.Normal.Y >= 0.55 then break end
-				local inst = r.Instance
-				local needAlt = partTop(inst) + hv + CONFIG.LiftClear
-				if Nav.lift and not Nav.hard[inst] and needAlt - (gNow + hv) <= CONFIG.LiftMax + 0.5 and needAlt > nextAlt + 0.05 then
-					nextAlt = needAlt
-				else
-					markHard(inst)
-					table.insert(Nav.virtual, { x = r.Position.X, z = r.Position.Z, r = math.max(2.5, V.L * 0.3), exp = os.clock() + 80 })
-					print("[AutoDrive] Blockcast ชน: " .. inst:GetFullName())
-					sweepBad = true
-					break
-				end
-			end
-		end
-		if sweepBad then result = "replan" break end
-
-		if isFoot then
-			pitchS = 0
-		elseif stepDist > 0.3 then
-			local pitchT = math.clamp(math.atan2(nextAlt - planAlt, stepDist), -0.8, 0.8)
-			pitchS = pitchS + (pitchT - pitchS) * 0.4
-		end
-
-		local nextPos = Vector3.new(np.X, nextAlt, np.Z)
-		local fwd = Vector3.new(newHeading.X * math.cos(pitchS), math.sin(pitchS), newHeading.Z * math.cos(pitchS))
-		local newCF = CFrame.lookAt(nextPos, nextPos + fwd) * CFrame.Angles(0, math.rad(yawOffset), 0)
-
-		if Workspace.StreamingEnabled and now % 1 < dt then
-			task.spawn(function()
-				pcall(function() Workspace:RequestStreamAroundAsync(pathAt(path, math.min(planS + 150, path.len)), 0.4) end)
-			end)
-		end
-
-		local dist3 = (nextPos - cfv.Value.Position).Magnitude
-		local T = math.max(dist3 / effSpeed, 0.04)
-		if tween then tween:Cancel() end
-		tween = TweenService:Create(cfv, TweenInfo.new(T, Enum.EasingStyle.Linear), { Value = newCF })
-		tween:Play()
-
-		planS, planAlt, heading = nextS, nextAlt, newHeading
-		advanceBase(path, planS)
-		trimLine(planS)
-		task.wait(math.max(T - LEAD, 0.02))
-	end
-
-	if result == "arrived" and tween and tween.PlaybackState == Enum.PlaybackState.Playing then
-		tween.Completed:Wait()
-	end
-	local finalCF = cfv.Value
-	if tween then tween:Cancel() end
-	conn:Disconnect()
-	cfv:Destroy()
-	return result, finalCF, extra
-end
-
-local function holdActor(actor, cf, seconds)
-	local t0 = os.clock()
-	while actor.model.Parent and os.clock() - t0 < seconds do
-		actor.set(cf)
-		RunService.Heartbeat:Wait()
-	end
-end
-
-local function planWindow(from, stand, abort)
-	local dist = flatDist(from, stand)
-	local final = dist <= CONFIG.Horizon
-
-	if Workspace.StreamingEnabled then
-		local ahead = stand
-		if not final then
-			local dir = flatUnit(stand - from)
-			if dir then ahead = from + dir * CONFIG.Horizon end
-		end
-		pcall(function() Workspace:RequestStreamAroundAsync(ahead, 1.5) end)
-		if abort() then return nil end
-	end
-
-	local coarse
-	local full = (not Nav.under) and computeCoarse(from, stand) or nil
-	if abort() then return nil end
-	if full then
-		coarse, final = sliceCoarse(full, CONFIG.Horizon)
-	elseif final then
-		coarse = { from, stand }
-	else
-		local dir = flatUnit(stand - from) or Vector3.new(0, 0, -1)
-		local g = from + dir * CONFIG.Horizon
-		coarse = { from, Vector3.new(g.X, from.Y, g.Z) }
-	end
-
-	local bestPath, bestInfo
-	for attempt = 1, 4 do
-		local lastR = nil
-		local replanned = false
-		for _, sc in ipairs({ 1, 0.75, 0.55 }) do
-			Nav.R = math.max(Nav.R0 * sc, Nav.Rmin)
-			if lastR and Nav.R >= lastR - 0.05 then break end
-			lastR = Nav.R
-			local ok, refined, info = pcall(refineRoute, coarse, abort)
-			if abort() then return nil end
-			if ok and refined then
-				local path = finalizePath(refined)
-				if info.unresolved == 0 then
-					local badS, bp, bpart = validatePath(path)
-					if not badS then return path, info, final, false end
-					if attempt >= 4 then
-						Nav.relaxed = true
-						print("[AutoDrive] หาทางที่ผ่านการตรวจรูปร่างรถไม่ได้ ผ่อนเกณฑ์")
-						return path, info, final, false
-					end
-					if bpart then
-						markHard(bpart)
-						print("[AutoDrive] ตรวจเจอจุดชน ล็อกกำแพง: " .. bpart:GetFullName())
-					end
-					table.insert(Nav.virtual, { x = bp.X, z = bp.Z, r = math.max(2.5, V.L * 0.35), exp = os.clock() + 80 })
-					replanned = true
-					break
-				end
-				if not bestInfo or info.unresolved < bestInfo.unresolved then bestPath, bestInfo = path, info end
-			end
-		end
-		if not replanned then break end
-	end
-	return bestPath, bestInfo, final, true
-end
-
-local function moveTo(target, foot, myId)
-	if foot then
-		if not prepareFoot() then return "dead" end
-	else
-		local v = getMyVehicle()
-		if not v then return "lost" end
-		prepareVehicle(v)
-	end
-	Nav.relaxed = false
-
-	local abort = function() return runId ~= myId end
-	local fails = 0
-
-	for _ = 1, 80 do
-		if abort() then return "stopped" end
-		refreshIgnore()
-		local actor = makeActor(foot)
-		if not actor then return "lost" end
-		local pivot = actor.pivot()
-
-		if CONFIG.AutoEscape then
-			local pp = pivot.Position
-			local f0 = floorAt(pp.X, pp.Z, pp.Y - hoverNow()) or (pp.Y - hoverNow())
-			local savedR = Nav.R
-			Nav.R = Nav.Rmin
-			local inside = not volumeFree(pp.X, pp.Z, f0)
-			Nav.R = savedR
-			if inside then
-				local nf = nearestFree(Vector3.new(pp.X, f0, pp.Z), 28)
-				if nf then
-					print("[AutoDrive] ฝังในสิ่งกีดขวาง ขยับออกจุดโล่ง")
-					local ncf = CFrame.new(nf.X, nf.Y + hoverNow(), nf.Z) * pivot.Rotation
-					actor.set(ncf)
-					holdActor(actor, ncf, 0.25)
-					pivot = actor.pivot()
-				end
-			end
-		end
-
-		local fy = floorAt(pivot.Position.X, pivot.Position.Z, pivot.Position.Y - hoverNow())
-			or (pivot.Position.Y - hoverNow())
-		local from = Vector3.new(pivot.Position.X, fy, pivot.Position.Z)
-		local gy = floorAt(target.X, target.Z, target.Y) or target.Y
-		local stand = Vector3.new(target.X, gy, target.Z)
-		local dist = flatDist(from, stand)
-
-		if dist <= 2.5 then
-			holdActor(actor, pivot, CONFIG.DwellTime)
-			return "arrived"
-		end
-
-		local holdCF = pivot
-		local holdConn = RunService.Heartbeat:Connect(function() actor.set(holdCF) end)
-		print("[AutoDrive] หาเส้นทาง...")
-		local ok, path, info, final, unresolved = pcall(planWindow, from, stand, abort)
-		holdConn:Disconnect()
-		if not ok then
-			warn("[AutoDrive] plan error: " .. tostring(path))
-			return "failed"
-		end
-		if abort() then return "stopped" end
-		if not path or unresolved then
-			return "blocked"
-		end
-
-		drawLine(path, target)
-		local result, finalCF, extra = driveRoute(actor, path, true, myId, final)
-
-		if result == "arrived" then
-			if final then
-				holdActor(actor, finalCF, CONFIG.DwellTime)
-				return "arrived"
-			end
-			local gain = dist - flatDist(finalCF.Position, stand)
-			if info and info.partial and gain < 4 then fails += 1 else fails = 0 end
-		elseif result == "replan" or result == "stuck" then
-			if result == "stuck" and extra then
-				local d = extra.dir or Vector3.new(0, 0, -1)
-				local ahead = extra.pos + d * (V.L * 0.5 + 1.5)
-				table.insert(Nav.virtual, { x = ahead.X, z = ahead.Z, r = 2.5, exp = os.clock() + 90 })
-				markHardAhead(extra.pos, d)
-				if extra.back then
-					actor.set(extra.back)
-					holdActor(actor, extra.back, 0.25)
-				end
-				print("[AutoDrive] ติด! ล็อกกำแพง ถอยกลับแล้วเลี่ยง")
-			else
-				print("[AutoDrive] มีของขวาง วางแผนใหม่")
-			end
-			local gain = dist - flatDist(finalCF.Position, stand)
-			if gain < 4 then fails += 1 else fails = 0 end
-			if fails >= 8 then return "failed" end
-			task.wait(0.3)
-		else
-			return result
-		end
-	end
-	return "failed"
-end
-
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-
-local XXSpin          = ReplicatedStorage:WaitForChild("XXSpin", 15)
-local FishingAction   = XXSpin and XXSpin:WaitForChild("FishingAction", 5)
-local FishingEvent    = XXSpin and XXSpin:WaitForChild("FishingEvent", 5)
-local ShopAction      = XXSpin and XXSpin:WaitForChild("ShopAction", 5)
-local BankAction      = XXSpin and XXSpin:WaitForChild("BankAction", 5)
-local HurricaneAction = ReplicatedStorage:WaitForChild("HurricaneAction", 5)
+local XXSpin = ReplicatedStorage:WaitForChild("XXSpin", 15)
+local FishingAction = XXSpin and XXSpin:WaitForChild("FishingAction", 5)
+local FishingEvent = XXSpin and XXSpin:WaitForChild("FishingEvent", 5)
+local ShopAction = XXSpin and XXSpin:WaitForChild("ShopAction", 5)
+local BankAction = XXSpin and XXSpin:WaitForChild("BankAction", 5)
 
 local function tryRequire(name)
 	local m = XXSpin and XXSpin:FindFirstChild(name)
@@ -1577,13 +115,15 @@ local function tryRequire(name)
 	local ok, r = pcall(require, m)
 	return ok and r or nil
 end
-local XXNet         = tryRequire("XXNet")
+
+local XXNet = tryRequire("XXNet")
 local CarryCapacity = tryRequire("CarryCapacity")
-local FishingData   = tryRequire("FishingData")
+local FishingData = tryRequire("FishingData")
 
 if not (XXNet and FishingAction and ShopAction and BankAction) then
-	warn("[FishBot] ไม่พบ Remote/XXNet ของเกม (XXSpin) — ระบบตกปลา/ซื้อขายอาจใช้งานไม่ได้")
+	warn("[FishBot] ไม่พบ Remote/XXNet ของเกม")
 end
+
 local function token() return XXNet.token() end
 
 local BAIT_ORDER = { "WormtecRegular", "WormtecPro", "WormtecUltimate", "PrawntecRegular", "PrawntecPro", "PrawntecUltimate", "Squidtec", "LeviathanLure" }
@@ -1597,6 +137,7 @@ local BAIT = {
 	Squidtec         = { cost = 100,  ammo = "fish_bait_squidtec",          name = "Deep Squid" },
 	LeviathanLure    = { cost = 2000, ammo = "fish_bait_leviathan",         name = "Kraken Lure" },
 }
+
 if FishingData and typeof(FishingData.BAITS) == "table" then
 	for k, d in pairs(FishingData.BAITS) do
 		if BAIT[k] and typeof(d) == "table" then
@@ -1606,11 +147,13 @@ if FishingData and typeof(FishingData.BAITS) == "table" then
 		end
 	end
 end
+
 local ZONE_BAIT = {
 	["Deep Sea Island (Lv.75)"]   = "Squidtec",
 	["Whale Waters (Lv.75)"]      = "Squidtec",
 	["Leviathan's Abyss (Lv.85)"] = "LeviathanLure",
 }
+
 local CAST_FIXED = {
 	["Lil' Pond (Lv.1)"] = Vector3.new(152.2025, 250.2031, -822.2089),
 }
@@ -1619,6 +162,7 @@ local function norm(s)
 	local x = tostring(s):lower():gsub("fish_bait_", ""):gsub("[%s_]", "")
 	return x
 end
+
 local baitNorm = {}
 for k, d in pairs(BAIT) do
 	baitNorm[norm(k)] = k
@@ -1632,20 +176,6 @@ for _, k in ipairs(BAIT_ORDER) do
 	BAIT_BY_LABEL[l] = k
 end
 
-local BOT = {
-	Running = false, State = "ว่าง",
-	Zone = nil, Move = "foot",
-	Bait = "WormtecRegular", BuyCount = 50, BuyChunk = 1, BagFull = 17,
-	RodKey = nil,
-	RodBlocked = nil,
-	RodBought = {},
-	TweenSpeed = 45, FastSpeed = 50, FastOn = false, AnchorFish = false,
-	StepDelay = 0.25, FinishDelay = 0.35, MinigameTimeout = 40, MinBiteWait = 1.0, AfterBiteDelay = 0.4,
-	DefaultGUID = "6c97cf5b-87b8-4b36-a735-5f9a1248963f",
-	castTime = 0, bite = nil, fastConn = nil, evConn = nil,
-	FaceLock = true,
-	spotZone = nil, chairOk = false,
-}
 local ZONE_NAMES = {}
 for _, p in ipairs(POINTS) do
 	if p.kind == "zone" then ZONE_NAMES[#ZONE_NAMES + 1] = p.name end
@@ -1654,36 +184,7 @@ BOT.Zone = ZONE_NAMES[1]
 
 local SELL_POS = pointByName["จุดขายปลา"].pos
 local BAIT_POS = pointByName["จุดซื้อเหยื่อ"].pos
-local ATM_POS  = pointByName["จุด ATM"].pos
-
-local MODE_ORDER = { "เดินเท้า (หลบสิ่งกีดขวาง)", "ขับรถ", "Tween ตรง", "เดินปกติ (Fast Walk)" }
-local MODE_KEY = {
-	["เดินเท้า (หลบสิ่งกีดขวาง)"] = "foot",
-	["ขับรถ"] = "car",
-	["Tween ตรง"] = "tween",
-	["เดินปกติ (Fast Walk)"] = "walk",
-}
-
-local function pick(v)
-	if type(v) == "table" then v = v[1] or v.Title end
-	return v
-end
-local function root()
-	local c = player.Character
-	return c and c:FindFirstChild("HumanoidRootPart")
-end
-local function live(myId) return runId == myId end
-local function botLive(myId) return BOT.Running and runId == myId end
-
-local function restoreChar()
-	local char = player.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if hum then pcall(function() hum.PlatformStand = false hum.AutoRotate = true end) end
-end
-local function setAnchor(on)
-	local r = root()
-	if r then pcall(function() r.Anchored = on end) end
-end
+local ATM_POS = pointByName["จุด ATM"].pos
 
 local function bagInfo()
 	if CarryCapacity and typeof(CarryCapacity.used) == "function" and typeof(CarryCapacity.limit) == "function" then
@@ -1701,6 +202,7 @@ local function bagInfo()
 	end
 	return n, 0
 end
+
 local function bagFull()
 	local u, l = bagInfo()
 	return u >= BOT.BagFull or (l > 0 and u >= l)
@@ -1720,6 +222,7 @@ local function baitCounts()
 	end
 	return t, total
 end
+
 local function hasBait(zonePoint)
 	local t, total = baitCounts()
 	local req = ZONE_BAIT[zonePoint.name]
@@ -1732,7 +235,9 @@ local function getCash()
 	if v == nil then v = tonumber(player:GetAttribute("Money")) end
 	return math.floor(v or 0)
 end
+
 local function getBank() return math.floor(tonumber(player:GetAttribute("Bank")) or 0) end
+
 local function fmtMoney(n)
 	local s = tostring(math.floor(n))
 	while true do
@@ -1771,9 +276,6 @@ do
 		ROD_LABEL[#ROD_LABEL + 1] = label
 		ROD_KEY_BY_LABEL[label] = info.key
 	end
-	if #arr == 0 then
-		warn("[FishBot] อ่าน FishingData.RODS ไม่ได้ — ระบบซื้อเบ็ดจะใช้ไม่ได้")
-	end
 end
 
 local function rodTools()
@@ -1787,9 +289,11 @@ local function rodTools()
 	end
 	return out
 end
+
 local function endsWith(s, suf)
 	return suf ~= "" and #s >= #suf and s:sub(-#suf) == suf
 end
+
 local function toolIsRod(tool, info)
 	local k, d = norm(info.key), norm(info.name)
 	local function m(s)
@@ -1802,6 +306,7 @@ local function toolIsRod(tool, info)
 	end
 	return false
 end
+
 local function ownsRod(key)
 	local info = ROD_BY_KEY[key]
 	if not info then return false end
@@ -1833,6 +338,7 @@ local function getRod()
 	end
 	return nil
 end
+
 local function equipRod(rod)
 	local char = player.Character
 	if not rod or not char then return rod end
@@ -1843,530 +349,172 @@ local function equipRod(rod)
 	return rod
 end
 
-local function parseCars(raw)
-	local list = {}
-	if typeof(raw) == "table" then
-		for _, v in ipairs(raw) do
-			if v ~= nil and tostring(v) ~= "" then list[#list + 1] = tostring(v) end
-		end
-	elseif typeof(raw) == "string" and raw ~= "" then
-		for t in string.gmatch(raw, "[^,%s|;]+") do list[#list + 1] = t end
+local warpSeat = nil
+
+local function killSeat()
+	if warpSeat then
+		pcall(function() warpSeat:Destroy() end)
+		warpSeat = nil
 	end
-	return list
-end
-local function ownedCars()
-	local list = parseCars(player:GetAttribute("XXOwnedCars") or player:GetAttribute("XXBoughtCars"))
-	local active = tostring(player:GetAttribute("XXActiveCar") or "")
-	if active ~= "" then
-		local found = false
-		for _, c in ipairs(list) do if c == active then found = true end end
-		if not found then table.insert(list, 1, active) end
-	end
-	if #list == 0 then list = { CAR_ID } end
-	return list
 end
 
-local function setCar(id)
-	if not id or id == "" then return end
-	CAR_ID = id
-	CAR_NAME = player.Name .. "_" .. id
-end
-do
-	local active = tostring(player:GetAttribute("XXActiveCar") or "")
-	if active ~= "" then setCar(active) end
-end
-
-local function spawnCar()
-	if getMyVehicle() then return true end
-	if not HurricaneAction or not XXNet then return false end
-	HurricaneAction:FireServer(token(), "spawn", CAR_ID, 1)
-	local t0 = os.clock()
-	while os.clock() - t0 < 8 do
-		if getMyVehicle() then task.wait(0.5) return true end
-		task.wait(0.2)
-	end
-	return false
-end
-local function carReady()
-	if not spawnCar() then return nil end
-	return ensureInCar()
-end
-
-local function setFast(on)
-	if BOT.fastConn then BOT.fastConn:Disconnect() BOT.fastConn = nil end
-	if not on then return end
-	BOT.fastConn = RunService.Heartbeat:Connect(function()
-		local c = player.Character
-		local h = c and c:FindFirstChildOfClass("Humanoid")
-		local r = c and c:FindFirstChild("HumanoidRootPart")
-		if h and r and not h.SeatPart and h.MoveDirection.Magnitude > 0 then
-			local m, v = h.MoveDirection.Unit, r.AssemblyLinearVelocity
-			r.AssemblyLinearVelocity = Vector3.new(m.X * BOT.FastSpeed, v.Y, m.Z * BOT.FastSpeed)
-		end
-	end)
-end
-
-local function footTravel(pos, myId)
-	exitSeat()
-	task.wait(0.2)
-	local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
-	if hum then hum.PlatformStand = true end
-	local res = moveTo(pos, true, myId)
-	restoreChar()
-	return res
-end
-
-local function tweenStraight(pos, myId)
-	exitSeat()
-	local r = root()
-	if not r then return "dead" end
-	local goal = CFrame.new(pos + Vector3.new(0, 3, 0))
-	local dur = math.max((r.Position - goal.Position).Magnitude / math.max(BOT.TweenSpeed, 5), 0.1)
-	local was = r.Anchored
-	r.Anchored = true
-	local tw = TweenService:Create(r, TweenInfo.new(dur, Enum.EasingStyle.Linear), { CFrame = goal })
-	tw:Play()
-	while tw.PlaybackState == Enum.PlaybackState.Playing do
-		if not live(myId) or not isAlive() then
-			tw:Cancel()
-			r.Anchored = was
-			return "stopped"
-		end
-		task.wait(0.05)
-	end
-	r.Anchored = was
-	r.AssemblyLinearVelocity = Vector3.zero
-	return "arrived"
-end
-
-local function walkNormal(pos, myId)
-	exitSeat()
+local function exitSeat()
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	local hrp = root()
-	if not hum or not hrp then return "dead" end
-	local userFast = BOT.FastOn
-	setFast(true)
-	local result = "failed"
-
-	local function finish(res)
-		setFast(userFast)
-		return res
-	end
-
-	for _ = 1, 8 do
-		if not live(myId) then return finish("stopped") end
-		if not isAlive() or not hrp.Parent then return finish("dead") end
-		local path = PathfindingService:CreatePath({ AgentRadius = 2.2, AgentHeight = 5.5, AgentCanJump = true, WaypointSpacing = 6 })
-		local ok = pcall(function() path:ComputeAsync(hrp.Position, pos) end)
-		if ok and path.Status == Enum.PathStatus.Success then
-			local wps = path:GetWaypoints()
-			local stuck = false
-			for i = 2, #wps do
-				local wp = wps[i]
-				if wp.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
-				hum:MoveTo(wp.Position)
-				local t0, lastPos, lastT = os.clock(), hrp.Position, os.clock()
-				while flatDist(hrp.Position, wp.Position) > 3.5 do
-					if not live(myId) then return finish("stopped") end
-					if not isAlive() then return finish("dead") end
-					local now = os.clock()
-					if now - lastT > 1.2 then
-						if (hrp.Position - lastPos).Magnitude < 1.5 then stuck = true break end
-						lastPos, lastT = hrp.Position, now
-					end
-					if now - t0 > 12 then stuck = true break end
-					hum:MoveTo(wp.Position)
-					task.wait(0.05)
-				end
-				if stuck or flatDist(hrp.Position, pos) < 4 then break end
-			end
-			if flatDist(hrp.Position, pos) < 5 then return finish("arrived") end
-			if stuck then hum.Jump = true end
-		else
-			hum:MoveTo(pos)
-			local t0 = os.clock()
-			while flatDist(hrp.Position, pos) > 5 and os.clock() - t0 < 6 and live(myId) do task.wait(0.1) end
-			if flatDist(hrp.Position, pos) < 8 then return finish("arrived") end
-		end
-		task.wait(0.2)
-	end
-	if flatDist(hrp.Position, pos) < 8 then result = "arrived" end
-	return finish(result)
-end
-
-local function findParkSpot(pos)
-	if Workspace.StreamingEnabled then
-		pcall(function() Workspace:RequestStreamAroundAsync(pos, 2) end)
-	end
-	scanDoors()
-	local door, dd
-	local function consider(set)
-		for part in pairs(set) do
-			if part.Parent then
-				local pp = part.Position
-				local d = flatDist(pp, pos)
-				if d < 45 and math.abs(pp.Y - pos.Y) < 14 and (not dd or d < dd) then door, dd = pp, d end
-			end
-		end
-	end
-	consider(doorOuter)
-	if not door then consider(doorSet) end
-	if not door then
-		scanDoors(true)
-		consider(doorOuter)
-		if not door then consider(doorSet) end
-	end
-	if not door then return nil end
-
-	local savedR, savedLift = Nav.R, Nav.lift
-	Nav.R = Nav.R0
-	Nav.lift = false
-	for _, r in ipairs({ 6, 9, 12, 16 }) do
-		local lvlBest, lvlOut
-		for i = 0, 15 do
-			local a = i * math.pi / 8
-			local px, pz = door.X + math.cos(a) * r, door.Z + math.sin(a) * r
-			local f = floorAt(px, pz, pos.Y)
-			if f and math.abs(f - pos.Y) < 8 and volumeFree(px, pz, f) then
-				local outward = flatDist(Vector3.new(px, 0, pz), pos) - dd
-				if outward >= r * 0.5 and (not lvlOut or outward > lvlOut) then
-					lvlBest, lvlOut = Vector3.new(px, f, pz), outward
-				end
-			end
-		end
-		if lvlBest then
-			Nav.R, Nav.lift = savedR, savedLift
-			return lvlBest
-		end
-	end
-	Nav.R, Nav.lift = savedR, savedLift
-	return nil
-end
-
-local oldFallen = nil
-local exiting = false
-
-local function slideCar(v, fromCF, toCF, dur, vel, myId)
-	local roots = collectRoots(v)
-	local t0 = os.clock()
-	while os.clock() - t0 < dur do
-		if myId and runId ~= myId then break end
-		local a = math.clamp((os.clock() - t0) / dur, 0, 1)
-		v:PivotTo(fromCF:Lerp(toCF, a))
-		for _, r in ipairs(roots) do
-			r.AssemblyLinearVelocity = vel
-			r.AssemblyAngularVelocity = Vector3.zero
-		end
-		RunService.Heartbeat:Wait()
-	end
-	v:PivotTo(toCF)
-	zeroVelocity(roots)
-end
-
-local function enterUnderground(myId)
-	if Nav.under then return true end
-	local v = getMyVehicle()
-	if not v or not isSeatedIn(v) then return false end
-	prepareVehicle(v)
-	local piv = v:GetPivot()
-	local x, z = piv.Position.X, piv.Position.Z
-	if CONFIG.UnderAtEntry then x, z = CONFIG.UnderEntry.X, CONFIG.UnderEntry.Z end
-
-	Nav.under, Nav.lift = true, false
-	local savedR = Nav.R
-	Nav.R = Nav.R0
-	local good = volumeFree(x, z, CONFIG.UnderY)
-	if not good then
-		local nf = nearestFree(Vector3.new(x, CONFIG.UnderY, z), 40, Nav.R0)
-		if nf then x, z, good = nf.X, nf.Z, true end
-	end
-	Nav.R = savedR
-	if not good then
-		Nav.under = false
-		Nav.lift = CONFIG.LiftEnabled
-		notify("ใต้ดินตรงนี้มีสิ่งกีดขวางรอบด้าน ขับบนพื้นแทน")
-		return false
-	end
-
-	ensureUnderFloor()
-	if oldFallen == nil then
-		oldFallen = Workspace.FallenPartsDestroyHeight
+	if not hum then return false end
+	if not hum.SeatPart then return true end
+	for _ = 1, 3 do
 		pcall(function()
-			Workspace.FallenPartsDestroyHeight = math.min(oldFallen, CONFIG.UnderY - 400)
+			hum.Sit = false
+			hum:ChangeState(Enum.HumanoidStateType.Jumping)
 		end)
+		for _ = 1, 15 do
+			if not hum.SeatPart then return true end
+			task.wait(0.05)
+		end
 	end
-	local goal = CFrame.new(x, CONFIG.UnderY + hoverNow(), z) * piv.Rotation
-	if CONFIG.UnderSmooth then
-		local start = CFrame.new(x, piv.Position.Y, z) * piv.Rotation
-		v:PivotTo(start)
-		slideCar(v, start, goal, CONFIG.UnderSlideT, Vector3.new(0, -80, 0), myId)
-	else
-		v:PivotTo(goal)
-		zeroVelocity(collectRoots(v))
-	end
-	print(("[AutoDrive] ลงใต้ดิน Y=%.2f (X=%.1f Z=%.1f)"):format(CONFIG.UnderY, x, z))
-	return true
+	return hum.SeatPart == nil
 end
 
-local function surfaceGroundAt(x, z, yRef, exList)
-	local ex = table.clone(exList or rayParams.FilterDescendantsInstances)
+local function surfaceGroundAt(x, z, yRef)
+	local ex = {}
+	for _, pl in ipairs(Players:GetPlayers()) do
+		if pl.Character then ex[#ex + 1] = pl.Character end
+	end
+	if warpSeat then ex[#ex + 1] = warpSeat end
 	local rp = RaycastParams.new()
 	rp.FilterType = Enum.RaycastFilterType.Exclude
-	rp.RespectCanCollide = true
 	rp.IgnoreWater = true
-	for _ = 1, 5 do
+	rp.RespectCanCollide = true
+	for _ = 1, 6 do
 		rp.FilterDescendantsInstances = ex
-		local r = Workspace:Raycast(Vector3.new(x, yRef + 80, z), Vector3.new(0, -170, 0), rp)
+		local r = Workspace:Raycast(Vector3.new(x, yRef + 90, z), Vector3.new(0, -220, 0), rp)
 		if not r then return nil end
 		local y = r.Position.Y
-		if y < yRef - 22 then return nil end
-		if y <= yRef + 5 and r.Normal.Y >= 0.55 then return y end
+		if y < yRef - 26 then return nil end
+		if y <= yRef + 6 and r.Normal.Y >= 0.55 then return y end
 		ex[#ex + 1] = r.Instance
 	end
 	return nil
 end
 
-local function findSurfaceSpot(pos, maxR)
-	local sUnder, sLift, sR = Nav.under, Nav.lift, Nav.R
-	Nav.under, Nav.lift, Nav.R = false, false, Nav.R0
-	local result
-	for r = 0, maxR, 3 do
-		local n = (r == 0) and 1 or 12
-		for i = 0, n - 1 do
-			local a = i * (2 * math.pi / n) + r * 0.31
-			local x, z = pos.X + math.cos(a) * r, pos.Z + math.sin(a) * r
-			local gy = surfaceGroundAt(x, z, math.max(pos.Y, 251))
-			if gy and volumeFree(x, z, gy) then
-				local roof = Workspace:Raycast(Vector3.new(x, gy + V.H + 1, z), Vector3.new(0, 40, 0), rayParams)
-				if not roof then result = Vector3.new(x, gy, z) break end
-			end
-		end
-		if result then break end
-	end
-	Nav.under, Nav.lift, Nav.R = sUnder, sLift, sR
-	return result
-end
-
-local function exitUnderground(pos, myId)
-	if exiting then return end
-	exiting = true
-	local v = getMyVehicle()
-	local spot = v and findSurfaceSpot(pos, 45) or nil
-	Nav.under = false
-	Nav.lift = CONFIG.LiftEnabled
-	if v then
-		local piv = v:GetPivot()
-		local gx, gy, gz = pos.X, nil, pos.Z
-		if spot then
-			gx, gy, gz = spot.X, spot.Y, spot.Z
-		else
-			local hit = Workspace:Raycast(
-				Vector3.new(pos.X, math.max(pos.Y, CONFIG.UnderEntry.Y) + 12, pos.Z),
-				Vector3.new(0, -120, 0), rayParams)
-			gy = hit and hit.Position.Y or pos.Y
-			if gy < pos.Y - 6 then gy = pos.Y end
-		end
-		local goal = CFrame.new(gx, gy + hoverNow(), gz) * piv.Rotation
-		local seated = isSeatedIn(v)
-		if CONFIG.UnderSmooth then
-			local start = CFrame.new(gx, piv.Position.Y, gz) * piv.Rotation
-			v:PivotTo(start)
-			slideCar(v, start, goal, CONFIG.UnderSlideT, Vector3.new(0, 60, 0), myId)
-		else
-			v:PivotTo(goal)
-			zeroVelocity(collectRoots(v))
-		end
-		local char = player.Character
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if hrp and not seated then
-			hrp.CFrame = goal * CFrame.new(5, 3, 0)
-			hrp.AssemblyLinearVelocity = Vector3.zero
-		end
-	end
-	removeUnderFloor()
-	if oldFallen ~= nil then
-		pcall(function() Workspace.FallenPartsDestroyHeight = oldFallen end)
-		oldFallen = nil
-	end
-	exiting = false
-end
-
-local function surfaceNow()
-	local v = getMyVehicle()
-	local pp = v and v:GetPivot().Position
-	if pp then
-		exitUnderground(Vector3.new(pp.X, CONFIG.UnderEntry.Y, pp.Z))
-	else
-		Nav.under = false
-		removeUnderFloor()
-	end
-end
-
-local function realGroundPos(pos)
+local function resolvePos(pos)
 	if Workspace.StreamingEnabled then
 		pcall(function() Workspace:RequestStreamAroundAsync(pos, 1.5) end)
 	end
-	local gy = surfaceGroundAt(pos.X, pos.Z, math.max(pos.Y, 251), buildIgnore(getMyVehicle()))
-	if gy and math.abs(gy - pos.Y) > 1.5 then
-		print(("[AutoDrive] ปรับ Y จุดหมาย %.1f -> %.1f (พื้นจริง)"):format(pos.Y, gy))
-	end
-	return gy and Vector3.new(pos.X, gy, pos.Z) or pos
+	if not CFG.FindGround then return pos end
+	local gy = surfaceGroundAt(pos.X, pos.Z, math.max(pos.Y, 251))
+	if gy then return Vector3.new(pos.X, gy + CFG.GroundOffset, pos.Z) end
+	return pos
 end
 
-local function carTravel(target, myId, stay)
-	if CONFIG.UnderDrive and enterUnderground(myId) then
-		local res = moveTo(target, false, myId)
-		if res == "arrived" then
-			if not stay then exitUnderground(target, myId) end
-			return res
-		end
-		local v = getMyVehicle()
-		local pp = v and v:GetPivot().Position or target
-		exitUnderground(Vector3.new(pp.X, math.max(target.Y, 251), pp.Z), myId)
-		if res == "stopped" then return res end
-		notify("ใต้ดินไปต่อไม่ได้ (" .. tostring(res) .. ") ขึ้นพื้นแล้วขับต่อ")
-		return moveTo(realGroundPos(target), false, myId)
-	end
-	return moveTo(target, false, myId)
-end
-
-function BOT.walkStraight(pos, myId, tol)
-	tol = tol or 2
-	exitSeat()
-	local char = player.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	local hrp = root()
-	if not hum or not hrp then return "dead" end
-	pcall(function() hum.PlatformStand = false hum.AutoRotate = true end)
-	task.wait(0.15)
-
-	local result = "failed"
-	local t0 = os.clock()
-	local lastPos, lastT, stuckN = hrp.Position, os.clock(), 0
-	while os.clock() - t0 < 30 do
-		if not live(myId) then result = "stopped" break end
-		if not isAlive() or not hrp.Parent then result = "dead" break end
-		if flatDist(hrp.Position, pos) <= tol then result = "arrived" break end
-		hum:MoveTo(Vector3.new(pos.X, hrp.Position.Y, pos.Z))
-		local now = os.clock()
-		if now - lastT > 1 then
-			if (hrp.Position - lastPos).Magnitude < 1.2 then
-				hum.Jump = true
-				stuckN += 1
-				if stuckN >= 5 then break end
-			else
-				stuckN = 0
-			end
-			lastPos, lastT = hrp.Position, now
-		end
-		task.wait(0.05)
-	end
-	pcall(function() hum:MoveTo(hrp.Position) end)
-	return result
-end
-
-function BOT.chairService(pos, label, myId)
-	BOT.chairOk = false
+local function seatWarp(pos, myId)
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	if not hum or not hrp or hum.Health <= 0 then return false, "ไม่พบตัวละคร" end
+	if not hum or not hrp or hum.Health <= 0 then return false end
+	if not live(myId) then return false end
 
-	if Workspace.StreamingEnabled then
-		pcall(function() Workspace:RequestStreamAroundAsync(pos, 1.5) end)
-		task.wait(0.3)
-	end
-	local gy = surfaceGroundAt(pos.X, pos.Z, math.max(pos.Y, 251), buildIgnore(getMyVehicle()))
-	local ty
-	if gy then
-		ty = gy + 3.2
-	else
-		ty = pos.Y + 0.5
-		ensureUnderFloor()
-	end
-
-	if flatDist(hrp.Position, pos) < 5 and math.abs(hrp.Position.Y - ty) < 8 and not hum.SeatPart then
-		BOT.chairOk = true
-		return true
-	end
-
-	BOT.State = "นั่งเก้าอี้ก่อนวาร์ปไป " .. label
 	exitSeat()
-	task.wait(0.1)
+	killSeat()
+	pcall(function() hum.PlatformStand = false hrp.Anchored = false end)
 
 	local rot = hrp.CFrame.Rotation
-	local goal = CFrame.new(pos.X, ty, pos.Z) * rot
+	local goal = CFrame.new(pos) * rot
+	local drop = CFrame.new(0, -CFG.SeatDrop, 0)
 
-	local chair = Instance.new("Seat")
-	chair.Name = "AutoDrive_Chair"
-	chair.Size = Vector3.new(2, 0.6, 2)
-	chair.Transparency = 1
-	chair.Anchored = true
-	chair.CanCollide = false
-	chair.CanQuery = false
-	chair.CanTouch = false
-	chair.Parent = Workspace
+	local seat = Instance.new("Seat")
+	seat.Name = "FBSeat"
+	seat.Anchored = true
+	seat.CanCollide = false
+	seat.CanQuery = false
+	seat.CanTouch = false
+	seat.CastShadow = false
+	seat.Transparency = 1
+	seat.Size = Vector3.new(CFG.SeatSize, 0.4, CFG.SeatSize)
+	seat.CFrame = hrp.CFrame * drop
+	seat.Parent = Workspace
+	warpSeat = seat
 
-	local seated = false
-	for _ = 1, 3 do
-		if not live(myId) then break end
-		local hp = hrp.Position
-		chair.CFrame = CFrame.new(hp.X, hp.Y - 1.2, hp.Z) * rot
-		pcall(function() chair:Sit(hum) end)
-		local t0 = os.clock()
-		while os.clock() - t0 < 1 do
-			if hum.SeatPart == chair then seated = true break end
-			task.wait(0.05)
-		end
-		if seated then break end
+	pcall(function() seat:Sit(hum) end)
+	local t0 = os.clock()
+	while os.clock() - t0 < 1.5 do
+		if hum.Sit or hum.SeatPart then break end
+		pcall(function() seat.CFrame = hrp.CFrame * drop seat:Sit(hum) end)
+		task.wait(0.05)
 	end
+	task.wait(CFG.SitWait)
+	if not live(myId) then killSeat() return false end
 
-	if seated then
-		task.wait(0.15)
-		BOT.State = "วาร์ปไป " .. label
-		local gcf = CFrame.new(pos.X, ty - 1.2, pos.Z) * rot
-		local t0 = os.clock()
-		while os.clock() - t0 < 0.35 + CONFIG.ChairSitTime do
+	local to = goal * drop
+	if CFG.Smooth then
+		local from = seat.CFrame
+		local t1 = os.clock()
+		while os.clock() - t1 < CFG.SlideTime do
 			if not live(myId) then break end
-			chair.CFrame = gcf
+			local a = math.clamp((os.clock() - t1) / CFG.SlideTime, 0, 1)
+			seat.CFrame = from:Lerp(to, a)
+			pcall(function() hrp.CFrame = seat.CFrame * CFrame.new(0, CFG.SeatDrop, 0) end)
 			RunService.Heartbeat:Wait()
 		end
-	else
+	end
+	seat.CFrame = to
+	pcall(function()
 		hrp.CFrame = goal
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
-		task.wait(0.2)
+	end)
+	task.wait(CFG.WarpWait)
+	if not live(myId) then killSeat() return false end
+
+	for _ = 1, 3 do
+		pcall(function()
+			hum.Sit = false
+			hum:ChangeState(Enum.HumanoidStateType.Jumping)
+		end)
+		local t2 = os.clock()
+		while os.clock() - t2 < 0.6 do
+			if not hum.SeatPart then break end
+			task.wait(0.05)
+		end
+		if not hum.SeatPart then break end
 	end
 
-	exitSeat()
-	task.wait(0.15)
-	chair:Destroy()
-
-	if flatDist(hrp.Position, pos) > 6 or math.abs(hrp.Position.Y - ty) > 12 then
+	killSeat()
+	task.wait(CFG.StandWait)
+	pcall(function()
 		hrp.CFrame = goal
 		hrp.AssemblyLinearVelocity = Vector3.zero
-	end
-	if not seated then notify("นั่งเก้าอี้ไม่สำเร็จ (วาร์ปตรง ๆ แทน)") end
-	BOT.chairOk = live(myId)
-	return live(myId)
+		hrp.AssemblyAngularVelocity = Vector3.zero
+	end)
+	restoreChar()
+	return true
 end
 
-function BOT.walkToSpot(spot, myId)
-	local st = spot.stand
-	BOT.State = "เดินไปจุดตกปลา"
-	local res = BOT.walkStraight(st, myId, 2)
+local function goTo(pos, label, myId)
+	BOT.State = "วาร์ปไป " .. label
+	local target = resolvePos(pos)
 	local r = root()
-	if res ~= "arrived" and not (r and flatDist(r.Position, st) <= 6) then
-		if res ~= "stopped" then notify("เดินไปจุดตกปลาไม่ถึง: " .. tostring(res)) end
-		return false
+	if r and (r.Position - target).Magnitude < 5 then return true end
+	for _ = 1, math.max(1, CFG.Retry) do
+		if not live(myId) then return false end
+		if not isAlive() then return false end
+		seatWarp(target, myId)
+		local rr = root()
+		if rr and (rr.Position - target).Magnitude < 10 then
+			task.wait(CFG.ArriveWait)
+			return true
+		end
+		task.wait(0.2)
 	end
-	if r then
-		r.CFrame = CFrame.new(st.X, r.Position.Y, st.Z) * r.CFrame.Rotation
-		r.AssemblyLinearVelocity = Vector3.zero
-	end
-	task.wait(0.2)
-	return true
+	notify("ไป " .. label .. " ไม่ถึง")
+	return false
+end
+
+function BOT.arriveZone(zone, myId)
+	local spot = CFG.UseFishSpot and CFG.FishSpot[zone.name]
+	local pos = (spot and spot.stand) or zone.pos
+	return goTo(pos, zone.name, myId)
 end
 
 function BOT.faceNow(dir)
@@ -2417,123 +565,6 @@ function BOT.riverDir(hits)
 	return Vector3.new(near.dx, 0, near.dz)
 end
 
-local function goTo(pos, label, myId, park, stayZone)
-	BOT.State = "เดินทางไป " .. label
-	local stay = stayZone and BOT.Move == "car" and CONFIG.UnderDrive and CONFIG.UnderStay
-	local function near()
-		local r = root()
-		if not r or flatDist(r.Position, pos) >= 7 then return false end
-		if stay then
-			return (not Nav.under) or math.abs(r.Position.Y - (CONFIG.UnderY + 3.3)) < 8
-		end
-		return not Nav.under
-	end
-	if near() then return true end
-	if CONFIG.ChairService then
-		local ok, why = BOT.chairService(pos, label, myId)
-		if ok then return true end
-		if not live(myId) then return false end
-		notify("วาร์ปไป " .. label .. " ไม่ได้ (" .. tostring(why) .. ") ใช้วิธีเดิม")
-	end
-	if Nav.under then
-		local cv = getMyVehicle()
-		if cv and cv:GetPivot().Position.Y > CONFIG.UnderY + hoverNow() + 25 then
-			Nav.under = false
-			removeUnderFloor()
-		end
-	end
-	if not stay then pos = realGroundPos(pos) end
-
-	local mode, res = BOT.Move, "failed"
-	if mode == "car" then
-		local car = carReady()
-		local spot
-		if car then
-			if park then
-				local v = getMyVehicle()
-				if v then prepareVehicle(v) end
-				spot = findParkSpot(pos)
-				if spot then
-					BOT.State = "ขับไปจอดหน้าประตู " .. label
-				else
-					print("[AutoDrive] ไม่พบประตูใกล้ " .. label .. " จะขับเข้าใกล้ที่สุดแล้วลงเดิน")
-				end
-			end
-			res = carTravel(spot or pos, myId, stay)
-			exitSeat()
-		else
-			res = "nocar"
-		end
-		if res ~= "stopped" then
-			if park then
-				local rt = root()
-				if not rt or flatDist(rt.Position, pos) > 3 then
-					notify("จอดรถแล้ว ลงเดินเข้า" .. label)
-					local oldDoors = CONFIG.ThroughDoors
-					CONFIG.ThroughDoors = true
-					res = footTravel(pos, myId)
-					CONFIG.ThroughDoors = oldDoors
-				else
-					res = "arrived"
-				end
-			elseif not near() then
-				notify("รถไปไม่ถึง (" .. tostring(res) .. ") ลงเดินต่อ")
-				res = footTravel(pos, myId)
-			end
-		end
-	elseif mode == "foot" then
-		res = footTravel(pos, myId)
-	elseif mode == "tween" then
-		res = tweenStraight(pos, myId)
-	else
-		res = walkNormal(pos, myId)
-	end
-
-	if res == "arrived" or near() then return true end
-	if res ~= "stopped" then notify("ไป " .. label .. " ไม่ถึง: " .. tostring(res)) end
-	return false
-end
-
-function BOT.arriveZone(zone, myId)
-	BOT.spotZone = nil
-	if CONFIG.ChairService then
-		local spot0 = CONFIG.FishSpot[zone.name]
-		local target = spot0 and spot0.stand or zone.pos
-		BOT.chairOk = false
-		if goTo(target, zone.name, myId, false, true) then
-			if spot0 and BOT.chairOk then BOT.spotZone = zone.name end
-			return true
-		end
-		return false
-	end
-	if not goTo(zone.pos, zone.name, myId, false, true) then return false end
-	local spot = CONFIG.FishSpot[zone.name]
-	if spot and Nav.under and BOT.Move == "car" and CONFIG.UnderDrive and CONFIG.UnderStay then
-		return BOT.walkToSpot(spot, myId)
-	end
-	return true
-end
-
-if FishingEvent then
-	BOT.evConn = FishingEvent.OnClientEvent:Connect(function(...)
-		if BOT.castTime == 0 then return end
-		if os.clock() - BOT.castTime < BOT.MinBiteWait then return end
-		local kind, guid, fish, steps = ...
-		if kind ~= "bite" then return end
-		BOT.bite = { guid = guid, fish = fish, steps = tonumber(steps) }
-	end)
-end
-
-local function waitFor(cond, timeout, myId)
-	local t0 = os.clock()
-	while os.clock() - t0 < timeout do
-		if not botLive(myId) then return false end
-		if cond() then return true end
-		task.wait(0.1)
-	end
-	return false
-end
-
 local function waterPoints(zone, origin, face, strict)
 	local list = {}
 	local cfix = CAST_FIXED[zone.name]
@@ -2563,24 +594,40 @@ local function waterPoints(zone, origin, face, strict)
 	return list, face
 end
 
+if FishingEvent then
+	BOT.evConn = FishingEvent.OnClientEvent:Connect(function(...)
+		if BOT.castTime == 0 then return end
+		if os.clock() - BOT.castTime < BOT.MinBiteWait then return end
+		local kind, guid, fish, steps = ...
+		if kind ~= "bite" then return end
+		BOT.bite = { guid = guid, fish = fish, steps = tonumber(steps) }
+	end)
+end
+
+local function waitFor(cond, timeout, myId)
+	local t0 = os.clock()
+	while os.clock() - t0 < timeout do
+		if not botLive(myId) then return false end
+		if cond() then return true end
+		task.wait(0.1)
+	end
+	return false
+end
+
 local function fishCycle(castPos, myId)
 	local rod = equipRod(getRod())
 	if not rod then return "norod" end
-
 	BOT.bite, BOT.castTime = nil, os.clock()
 	local ok, castResult = pcall(function() return FishingAction:InvokeServer(token(), "cast", rod, castPos) end)
 	if not ok then BOT.castTime = 0 task.wait(1) return "error" end
 	if castResult == "Cancelled" then BOT.castTime = 0 task.wait(0.6) return "cancel" end
-
 	local appeared = waitFor(function() return BOT.bite ~= nil end, BOT.MinigameTimeout, myId)
 	BOT.castTime = 0
 	if not appeared then return botLive(myId) and "timeout" or "stop" end
-
 	local info = BOT.bite
 	local guid = info.guid or BOT.DefaultGUID
 	local maxStep = info.steps or 6
 	task.wait(BOT.AfterBiteDelay)
-
 	for step = 2, maxStep do
 		if not botLive(myId) then return "stop" end
 		pcall(function() FishingAction:InvokeServer(token(), "reel_step", nil, step) end)
@@ -2603,19 +650,18 @@ local function fishLoop(zone, myId)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	local hrp0 = root()
 	local origin = hrp0 and hrp0.Position or zone.pos
-	local spot = CONFIG.FishSpot[zone.name]
-	local strict = spot ~= nil and (Nav.under or BOT.spotZone == zone.name)
+	local spot = CFG.UseFishSpot and CFG.FishSpot[zone.name]
+	local strict = spot ~= nil
 
 	local face = nil
 	if BOT.FaceLock then
-		face = CONFIG.FaceOverride[zone.name]
+		face = CFG.FaceOverride[zone.name]
 		if not face and spot and spot.face then face = flatUnit(spot.face - spot.stand) end
 	end
 	local pts
 	pts, face = waterPoints(zone, origin, face, strict)
 	if #pts == 0 then return "nowater" end
 	if face and BOT.FaceLock then
-		print(("[FishBot] ล็อกหันหน้าไปทางแม่น้ำ (%.3f, %.3f) @ %s | จุดโยน %d จุด"):format(face.X, face.Z, zone.name, #pts))
 		if hum then pcall(function() hum.AutoRotate = false end) end
 	else
 		face = nil
@@ -2692,7 +738,7 @@ local function buyBait(key, n, myId)
 				if now > before then okBuy = true break end
 				task.wait(0.15)
 			end
-			if not okBuy then return false, "ซื้อไม่ผ่าน (เงิน/เลเวล/อยู่ไกลร้าน?)" end
+			if not okBuy then return false, "ซื้อไม่ผ่าน (เงิน/เลเวล/ระยะ)" end
 		end
 		task.wait(0.12)
 	end
@@ -2707,15 +753,13 @@ local function buyRod(key, myId)
 		return true
 	end
 	if getCash() < info.cost then return false, "เงินไม่พอซื้อ " .. info.name end
-
 	local before = #rodTools()
 	BOT.State = "ซื้อเบ็ด " .. info.name
 	local ok = pcall(function() return ShopAction:InvokeServer(token(), "buy", key, 1) end)
 	if not ok then return false, "เรียกซื้อเบ็ดไม่ได้" end
-
 	local t0 = os.clock()
 	while os.clock() - t0 < 3 do
-		if not botLive(myId) and not live(myId) then break end
+		if not live(myId) then break end
 		local countUp = #rodTools() > before
 		local own = false
 		for _, t in ipairs(rodTools()) do
@@ -2727,12 +771,17 @@ local function buyRod(key, myId)
 		end
 		if countUp then
 			BOT.RodBought[key] = true
-			notify("ซื้อเบ็ด " .. info.name .. " แล้ว (ชื่อ Tool ไม่ตรง จะไม่ซื้อซ้ำ)")
+			notify("ซื้อเบ็ด " .. info.name .. " แล้ว")
 			return true
 		end
 		task.wait(0.15)
 	end
-	return false, "ซื้อเบ็ดไม่ผ่าน (เงิน/เลเวล/อยู่ไกลร้าน?)"
+	return false, "ซื้อเบ็ดไม่ผ่าน (เงิน/เลเวล/ระยะ)"
+end
+
+local function needRodNow()
+	local key = BOT.RodKey
+	return key ~= nil and ROD_BY_KEY[key] ~= nil and BOT.RodBlocked ~= key and not ownsRod(key)
 end
 
 local function shopTrip(zone, needBait, needRod, myId)
@@ -2750,8 +799,7 @@ local function shopTrip(zone, needBait, needRod, myId)
 	end
 
 	if rodInfo and getCash() < rodCost then
-		notify(("เงินไม่พอซื้อ %s (ต้องการ %s / มือ %s / ธนาคาร %s) ข้ามเบ็ด"):format(
-			rodInfo.name, fmtMoney(rodCost), fmtMoney(getCash()), fmtMoney(getBank())))
+		notify(("เงินไม่พอซื้อ %s ข้ามเบ็ด"):format(rodInfo.name))
 		BOT.RodBlocked = rodKey
 		rodInfo, rodKey, rodCost = nil, nil, 0
 		if not needBait then return true end
@@ -2761,12 +809,12 @@ local function shopTrip(zone, needBait, needRod, myId)
 	if needBait then
 		nBait = math.min(want, math.floor((getCash() - rodCost) / baitCost))
 		if nBait <= 0 then
-			notify("เงินไม่พอซื้อ " .. BAIT[baitKey].name .. " (มือ " .. fmtMoney(getCash()) .. " / ธนาคาร " .. fmtMoney(getBank()) .. ")")
+			notify("เงินไม่พอซื้อ " .. BAIT[baitKey].name)
 			return false
 		end
 	end
 
-	if not goTo(BAIT_POS, "จุดซื้อเหยื่อ", myId, true) then return false end
+	if not goTo(BAIT_POS, "จุดซื้อเหยื่อ", myId) then return false end
 
 	if rodInfo then
 		local ok, why = buyRod(rodKey, myId)
@@ -2783,11 +831,6 @@ local function shopTrip(zone, needBait, needRod, myId)
 	return true
 end
 
-local function needRodNow()
-	local key = BOT.RodKey
-	return key ~= nil and ROD_BY_KEY[key] ~= nil and BOT.RodBlocked ~= key and not ownsRod(key)
-end
-
 local function botMain(myId)
 	local zone = pointByName[BOT.Zone]
 	while botLive(myId) do
@@ -2796,7 +839,7 @@ local function botMain(myId)
 		if bagFull() then
 			if not goTo(SELL_POS, "จุดขายปลา", myId) then break end
 			BOT.State = "ขายปลา"
-			if not sellAll() then notify("ขายแล้วกระเป๋ายังเต็ม (เช็กว่าอยู่ใกล้จุดขาย)") break end
+			if not sellAll() then notify("ขายแล้วกระเป๋ายังเต็ม") break end
 			notify("ขายปลาแล้ว")
 		end
 
@@ -2807,13 +850,27 @@ local function botMain(myId)
 		end
 
 		if not getRod() then notify("ไม่มีคันเบ็ดในกระเป๋า") break end
-
 		if not BOT.arriveZone(zone, myId) then break end
+
 		local r = fishLoop(zone, myId)
 		if r == "norod" then notify("ไม่มีคันเบ็ดในกระเป๋า") break end
-		if r == "nowater" then notify("หาจุดโยนเบ็ด (น้ำ) ไม่เจอที่ " .. zone.name) break end
+		if r == "nowater" then notify("หาจุดโยนเบ็ดไม่เจอที่ " .. zone.name) break end
 		if r == "stop" then break end
 	end
+end
+
+local function setFast(on)
+	if BOT.fastConn then BOT.fastConn:Disconnect() BOT.fastConn = nil end
+	if not on then return end
+	BOT.fastConn = RunService.Heartbeat:Connect(function()
+		local c = player.Character
+		local h = c and c:FindFirstChildOfClass("Humanoid")
+		local r = c and c:FindFirstChild("HumanoidRootPart")
+		if h and r and not h.SeatPart and h.MoveDirection.Magnitude > 0 then
+			local m, v = h.MoveDirection.Unit, r.AssemblyLinearVelocity
+			r.AssemblyLinearVelocity = Vector3.new(m.X * BOT.FastSpeed, v.Y, m.Z * BOT.FastSpeed)
+		end
+	end)
 end
 
 local autoToggle
@@ -2821,7 +878,6 @@ local autoToggle
 local function runAsync(fn)
 	runId += 1
 	local myId = runId
-	Nav.virtual = {}
 	task.spawn(function()
 		local t0 = os.clock()
 		while busy and os.clock() - t0 < 5 do task.wait(0.1) end
@@ -2833,13 +889,12 @@ local function runAsync(fn)
 			notify("error: " .. tostring(err))
 		end
 		if myId == runId then
-			clearLine()
-			currentPath = nil
 			BOT.Running = false
 			BOT.State = "ว่าง"
 			if autoToggle then pcall(function() autoToggle:Set(false) end) end
 		end
-		if not ok and Nav.under then pcall(surfaceNow) end
+		exitSeat()
+		killSeat()
 		restoreChar()
 		setAnchor(false)
 		busy = false
@@ -2850,41 +905,35 @@ local function startBot()
 	if BOT.Running then return end
 	BOT.Running = true
 	BOT.RodBlocked = nil
-	runAsync(function(myId)
-		botMain(myId)
-		if Nav.under then pcall(surfaceNow) end
-	end)
+	runAsync(botMain)
 end
-local function stopBot(skipSurface)
+
+local function stopBot()
 	BOT.Running = false
 	BOT.State = "ว่าง"
 	runId += 1
-	clearLine()
-	currentPath = nil
-	restoreChar()
-	setAnchor(false)
-	if not skipSurface and Nav.under then
-		task.spawn(function()
-			local t0 = os.clock()
-			while busy and os.clock() - t0 < 6 do task.wait(0.1) end
-			if Nav.under then pcall(surfaceNow) end
-		end)
-	end
+	task.spawn(function()
+		local t0 = os.clock()
+		while busy and os.clock() - t0 < 4 do task.wait(0.1) end
+		exitSeat()
+		killSeat()
+		restoreChar()
+		setAnchor(false)
+	end)
 end
 
 local Window = WindUI:CreateWindow({
 	Title = "Fishing Bot",
 	Icon = "fish",
-	Author = "ตกปลา · ขาย · ATM · ซื้อเหยื่อ/เบ็ด",
+	Author = "วาร์ปเก้าอี้ · ตกปลา · ขาย · ATM · ซื้อเหยื่อ/เบ็ด",
 	Folder = "FishBotUI",
 	Size = UDim2.fromOffset(580, 470),
 	Theme = "Dark",
 })
 
 local TabFarm = Window:Tab({ Title = "ออโต้ฟาร์ม", Icon = "fish" })
-local TabMove = Window:Tab({ Title = "การเคลื่อนที่", Icon = "navigation" })
-local TabCar  = Window:Tab({ Title = "รถ", Icon = "car" })
-local TabMan  = Window:Tab({ Title = "แมนนวล", Icon = "wrench" })
+local TabWarp = Window:Tab({ Title = "วาร์ปเก้าอี้", Icon = "armchair" })
+local TabMan = Window:Tab({ Title = "แมนนวล", Icon = "wrench" })
 
 local statusPara = TabFarm:Paragraph({ Title = "สถานะ", Desc = "กำลังโหลด..." })
 
@@ -2895,15 +944,6 @@ TabFarm:Dropdown({
 	Callback = function(v)
 		v = pick(v)
 		if pointByName[v] and pointByName[v].kind == "zone" then BOT.Zone = v end
-	end,
-})
-TabFarm:Dropdown({
-	Title = "วิธีเคลื่อนที่",
-	Values = MODE_ORDER,
-	Value = MODE_ORDER[1],
-	Callback = function(v)
-		v = pick(v)
-		if MODE_KEY[v] then BOT.Move = MODE_KEY[v] end
 	end,
 })
 TabFarm:Dropdown({
@@ -2932,7 +972,7 @@ TabFarm:Slider({
 	Callback = function(v) BOT.BuyCount = math.floor(tonumber(v) or BOT.BuyCount) end,
 })
 TabFarm:Slider({
-	Title = "ซื้อครั้งละกี่อัน (1 = ซื้อทีละอัน)",
+	Title = "ซื้อครั้งละกี่อัน",
 	Step = 1,
 	Value = { Min = 1, Max = 20, Default = BOT.BuyChunk },
 	Callback = function(v) BOT.BuyChunk = math.max(1, math.floor(tonumber(v) or 1)) end,
@@ -2949,9 +989,14 @@ TabFarm:Toggle({
 	Callback = function(s) BOT.AnchorFish = s end,
 })
 TabFarm:Toggle({
-	Title = "ตกปลา: หันหน้าไปทางแม่น้ำตลอด (ไม่หมุนไปทิศอื่น)",
+	Title = "หันหน้าไปทางแม่น้ำตลอด",
 	Value = BOT.FaceLock,
 	Callback = function(s) BOT.FaceLock = s end,
+})
+TabFarm:Toggle({
+	Title = "ใช้จุดยืนเป๊ะของโซน (FishSpot)",
+	Value = CFG.UseFishSpot,
+	Callback = function(s) CFG.UseFishSpot = s end,
 })
 autoToggle = TabFarm:Toggle({
 	Title = "เปิดออโต้ฟาร์ม",
@@ -2961,196 +1006,88 @@ autoToggle = TabFarm:Toggle({
 	end,
 })
 
-TabMove:Slider({
-	Title = "ความเร็วรถ",
-	Step = 1,
-	Value = { Min = 10, Max = 200, Default = CONFIG.Speed },
-	Callback = function(v) CONFIG.Speed = tonumber(v) or CONFIG.Speed end,
+TabWarp:Slider({
+	Title = "ดีเลย์หลังนั่ง (วินาที)",
+	Step = 0.05,
+	Value = { Min = 0, Max = 2, Default = CFG.SitWait },
+	Callback = function(v) CFG.SitWait = tonumber(v) or CFG.SitWait end,
 })
-TabMove:Slider({
-	Title = "ความเร็วเดินเท้า (หลบสิ่งกีดขวาง)",
-	Step = 1,
-	Value = { Min = 5, Max = 100, Default = CONFIG.WalkSpeed },
-	Callback = function(v) CONFIG.WalkSpeed = tonumber(v) or CONFIG.WalkSpeed end,
+TabWarp:Slider({
+	Title = "ดีเลย์หลังวาร์ป ก่อนลุก (วินาที)",
+	Step = 0.05,
+	Value = { Min = 0, Max = 2, Default = CFG.WarpWait },
+	Callback = function(v) CFG.WarpWait = tonumber(v) or CFG.WarpWait end,
 })
-TabMove:Slider({
-	Title = "ความเร็ว Tween ตรง",
-	Step = 1,
-	Value = { Min = 5, Max = 200, Default = BOT.TweenSpeed },
-	Callback = function(v) BOT.TweenSpeed = tonumber(v) or BOT.TweenSpeed end,
+TabWarp:Slider({
+	Title = "ดีเลย์หลังลุก (วินาที)",
+	Step = 0.05,
+	Value = { Min = 0, Max = 2, Default = CFG.StandWait },
+	Callback = function(v) CFG.StandWait = tonumber(v) or CFG.StandWait end,
 })
-TabMove:Slider({
-	Title = "ความเร็ว Fast Walk (เดินปกติ)",
-	Step = 1,
-	Value = { Min = 16, Max = 150, Default = BOT.FastSpeed },
-	Callback = function(v) BOT.FastSpeed = tonumber(v) or BOT.FastSpeed end,
+TabWarp:Slider({
+	Title = "ดีเลย์หลังถึงจุดหมาย ก่อนซื้อ/ขาย/ถอน",
+	Step = 0.05,
+	Value = { Min = 0, Max = 3, Default = CFG.ArriveWait },
+	Callback = function(v) CFG.ArriveWait = tonumber(v) or CFG.ArriveWait end,
 })
-TabMove:Toggle({
-	Title = "เปิด Fast Walk ตลอด (ตอนคุณเดินเอง)",
+TabWarp:Toggle({
+	Title = "หาพื้นจริงที่จุดหมาย (กันยืนใต้พื้น/บนหลังคา)",
+	Value = CFG.FindGround,
+	Callback = function(s) CFG.FindGround = s end,
+})
+TabWarp:Slider({
+	Title = "ความสูงยืนเหนือพื้น",
+	Step = 0.1,
+	Value = { Min = 0, Max = 12, Default = CFG.GroundOffset },
+	Callback = function(v) CFG.GroundOffset = tonumber(v) or CFG.GroundOffset end,
+})
+TabWarp:Slider({
+	Title = "เก้าอี้ต่ำกว่าตัวละครกี่ studs",
+	Step = 0.1,
+	Value = { Min = 0, Max = 5, Default = CFG.SeatDrop },
+	Callback = function(v) CFG.SeatDrop = tonumber(v) or CFG.SeatDrop end,
+})
+TabWarp:Slider({
+	Title = "ขนาดเก้าอี้",
+	Step = 0.5,
+	Value = { Min = 1, Max = 8, Default = CFG.SeatSize },
+	Callback = function(v) CFG.SeatSize = tonumber(v) or CFG.SeatSize end,
+})
+TabWarp:Toggle({
+	Title = "สไลด์นุ่ม ๆ แทนวาร์ปทันที",
+	Value = CFG.Smooth,
+	Callback = function(s) CFG.Smooth = s end,
+})
+TabWarp:Slider({
+	Title = "เวลาสไลด์ (วินาที)",
+	Step = 0.05,
+	Value = { Min = 0.1, Max = 3, Default = CFG.SlideTime },
+	Callback = function(v) CFG.SlideTime = tonumber(v) or CFG.SlideTime end,
+})
+TabWarp:Slider({
+	Title = "จำนวนครั้งลองวาร์ปซ้ำ",
+	Step = 1,
+	Value = { Min = 1, Max = 8, Default = CFG.Retry },
+	Callback = function(v) CFG.Retry = math.max(1, math.floor(tonumber(v) or 3)) end,
+})
+TabWarp:Toggle({
+	Title = "เปิด Fast Walk ตลอด (ตอนเดินเอง)",
 	Value = false,
 	Callback = function(s)
 		BOT.FastOn = s
 		setFast(s)
 	end,
 })
-TabMove:Slider({
-	Title = "ระยะเผื่อหลบสิ่งกีดขวาง (มีผลทริปถัดไป)",
-	Step = 0.1,
-	Value = { Min = 0.2, Max = 3, Default = CONFIG.Clearance },
-	Callback = function(v) CONFIG.Clearance = tonumber(v) or CONFIG.Clearance end,
-})
-TabMove:Toggle({
-	Title = "ตอนเดิน: ทะลุประตูบ้านได้ (รถไม่ทะลุเสมอ)",
-	Value = CONFIG.ThroughDoors,
-	Callback = function(s) CONFIG.ThroughDoors = s end,
-})
-TabMove:Toggle({
-	Title = "โหมดหลบโหด (ตรวจรูปร่างรถจริง + Blockcast)",
-	Value = CONFIG.HardMode,
-	Callback = function(s) CONFIG.HardMode = s end,
-})
-TabMove:Slider({
-	Title = "ระยะเผื่อรอบตัวรถ (โหมดโหด)",
-	Step = 0.1,
-	Value = { Min = 0, Max = 3, Default = CONFIG.BodyPad },
-	Callback = function(v) CONFIG.BodyPad = tonumber(v) or CONFIG.BodyPad end,
-})
-TabMove:Toggle({
-	Title = "รถ: ยกตัวข้ามรั้ว/สิ่งกีดขวางเตี้ย (มีผลทริปถัดไป)",
-	Value = CONFIG.LiftEnabled,
-	Callback = function(s) CONFIG.LiftEnabled = s end,
-})
-TabMove:Slider({
-	Title = "ยกรถข้ามได้สูงสุด (studs จากพื้น)",
-	Step = 0.5,
-	Value = { Min = 2, Max = 30, Default = CONFIG.LiftMax },
-	Callback = function(v) CONFIG.LiftMax = tonumber(v) or CONFIG.LiftMax end,
-})
-TabMove:Slider({
-	Title = "ระยะลอยเหนือยอดสิ่งกีดขวางตอนยก",
-	Step = 0.1,
-	Value = { Min = 0.3, Max = 5, Default = CONFIG.LiftClear },
-	Callback = function(v) CONFIG.LiftClear = tonumber(v) or CONFIG.LiftClear end,
-})
-TabMove:Toggle({
-	Title = "ติดแล้วถอย/ขยับออกอัตโนมัติ",
-	Value = CONFIG.AutoEscape,
-	Callback = function(s) CONFIG.AutoEscape = s end,
-})
-TabMove:Toggle({
-	Title = "แสดงเส้นนำทาง",
-	Value = showLine,
-	Callback = function(s)
-		showLine = s
-		if not s then
-			clearLine()
-		elseif currentPath and currentTarget and (busy or BOT.Running) then
-			drawLine(currentPath, currentTarget)
-		end
-	end,
-})
-
-local carDropdown = TabCar:Dropdown({
-	Title = "เลือกรถ (รถในตัวคุณ)",
-	Values = ownedCars(),
-	Value = CAR_ID,
-	Callback = function(v)
-		v = pick(v)
-		if v then setCar(v) end
-	end,
-})
-TabCar:Button({
-	Title = "รีเฟรชรายการรถ",
-	Callback = function()
-		pcall(function() carDropdown:Refresh(ownedCars()) end)
-		notify("รถปัจจุบัน: " .. CAR_ID)
-	end,
-})
-TabCar:Button({
-	Title = "สปอนรถที่เลือก",
-	Callback = function()
-		task.spawn(function()
-			notify(spawnCar() and ("สปอนรถ " .. CAR_NAME .. " แล้ว") or "สปอนรถไม่สำเร็จ")
-		end)
-	end,
-})
-TabCar:Button({
-	Title = "ขึ้นรถ",
-	Callback = function()
-		task.spawn(function()
-			notify(carReady() and "ขึ้นรถแล้ว" or "ขึ้นรถไม่สำเร็จ")
-		end)
-	end,
-})
-TabCar:Button({
-	Title = "ลงรถ",
-	Callback = function() task.spawn(exitSeat) end,
-})
-TabCar:Toggle({
-	Title = "ขับใต้ดิน (ลงใต้แมพ + หลบท่อ/สิ่งกีดขวางใต้ดิน)",
-	Value = CONFIG.UnderDrive,
-	Callback = function(s) CONFIG.UnderDrive = s end,
-})
-TabCar:Toggle({
-	Title = "จุดตกปลา: จอดรถใต้ดิน ลงยืนตกบนพื้นล่องหน (ไม่ขึ้นบก)",
-	Value = CONFIG.UnderStay,
-	Callback = function(s) CONFIG.UnderStay = s end,
-})
-TabCar:Toggle({
-	Title = "ทุกจุด (ตกปลา/ขาย/ATM/ร้าน): นั่งเก้าอี้ → วาร์ป → ลบเก้าอี้ (ไม่ใช้รถ)",
-	Value = CONFIG.ChairService,
-	Callback = function(s) CONFIG.ChairService = s end,
-})
-TabCar:Slider({
-	Title = "เวลานั่งค้างที่ปลายทางก่อนลุก (วินาที)",
-	Step = 0.05,
-	Value = { Min = 0.1, Max = 2, Default = CONFIG.ChairSitTime },
-	Callback = function(v) CONFIG.ChairSitTime = tonumber(v) or CONFIG.ChairSitTime end,
-})
-TabCar:Slider({
-	Title = "ระดับ Y ใต้ดิน (240 = ใต้พื้นเล็กน้อย)",
-	Step = 0.5,
-	Value = { Min = -400, Max = 249, Default = CONFIG.UnderY },
-	Callback = function(v)
-		CONFIG.UnderY = tonumber(v) or CONFIG.UnderY
-		if Nav.under then ensureUnderFloor() end
-	end,
-})
-TabCar:Toggle({
-	Title = "ก่อนลง: วาร์ปไปจุดเริ่ม (60.10, -131.64) / ปิด = ลงตรงที่ขึ้นรถ",
-	Value = CONFIG.UnderAtEntry,
-	Callback = function(s) CONFIG.UnderAtEntry = s end,
-})
-TabCar:Toggle({
-	Title = "สไลด์ลง/ขึ้นนุ่ม ๆ (กันเช็ค teleport)",
-	Value = CONFIG.UnderSmooth,
-	Callback = function(s) CONFIG.UnderSmooth = s end,
-})
-TabCar:Button({
-	Title = "ลงใต้ดินตอนนี้ (ต้องนั่งรถ)",
-	Callback = function()
-		task.spawn(function()
-			if carReady() and enterUnderground(runId) then
-				notify(("ลงใต้ดิน Y=%.1f แล้ว"):format(CONFIG.UnderY))
-			else
-				notify("ลงใต้ดินไม่สำเร็จ")
-			end
-		end)
-	end,
-})
-TabCar:Button({
-	Title = "ขึ้นพื้นตรงจุดนี้",
-	Callback = function()
-		task.spawn(function()
-			surfaceNow()
-			notify("ขึ้นพื้นแล้ว")
-		end)
-	end,
+TabWarp:Slider({
+	Title = "ความเร็ว Fast Walk",
+	Step = 1,
+	Value = { Min = 16, Max = 150, Default = BOT.FastSpeed },
+	Callback = function(v) BOT.FastSpeed = tonumber(v) or BOT.FastSpeed end,
 })
 
 local manualName = POINTS[1].name
 TabMan:Dropdown({
-	Title = "ไปยังจุด (นั่งเก้าอี้ → วาร์ป → ลบเก้าอี้)",
+	Title = "ไปยังจุด (วาร์ปเก้าอี้)",
 	Values = pointNames,
 	Value = manualName,
 	Callback = function(v)
@@ -3172,7 +1109,7 @@ TabMan:Button({
 			if p.kind == "zone" then
 				arrived = BOT.arriveZone(p, myId)
 			else
-				arrived = goTo(p.pos, p.name, myId, p.pos == BAIT_POS, false)
+				arrived = goTo(p.pos, p.name, myId)
 			end
 			if arrived then notify("ถึง " .. p.name .. " แล้ว") end
 		end)
@@ -3187,23 +1124,21 @@ TabMan:Button({
 	end,
 })
 TabMan:Button({
-	Title = "ล้างกำแพงที่จำไว้/จุดติดเสมือน",
+	Title = "ลบเก้าอี้ที่ค้างอยู่",
 	Callback = function()
-		Nav.virtual = {}
-		Nav.hard = setmetatable({}, { __mode = "k" })
-		Nav.hardN = 0
-		scanDoors(true)
-		notify("ล้างแล้ว (ประตูโรงรถถูกล็อกใหม่)")
+		exitSeat()
+		killSeat()
+		notify("ลบเก้าอี้แล้ว")
 	end,
 })
 TabMan:Button({
-	Title = "ขายปลาทั้งหมดตอนนี้ (ต้องอยู่ใกล้จุดขาย)",
+	Title = "ขายปลาทั้งหมดตอนนี้",
 	Callback = function()
 		task.spawn(function() notify(sellAll() and "ขายแล้ว" or "ขายไม่สำเร็จ") end)
 	end,
 })
 TabMan:Button({
-	Title = "ถอนเงิน + ซื้อเหยื่อตอนนี้ (ต้องอยู่ใกล้ ATM/ร้าน)",
+	Title = "ถอนเงิน + ซื้อเหยื่อตอนนี้",
 	Callback = function()
 		runAsync(function(myId)
 			BOT.Running = true
@@ -3217,10 +1152,10 @@ TabMan:Button({
 	end,
 })
 TabMan:Button({
-	Title = "ถอนเงิน + ซื้อเบ็ดที่เลือกตอนนี้ (ต้องอยู่ใกล้ ATM/ร้าน)",
+	Title = "ถอนเงิน + ซื้อเบ็ดที่เลือกตอนนี้",
 	Callback = function()
 		local key = BOT.RodKey
-		if not key or not ROD_BY_KEY[key] then notify("ยังไม่ได้เลือกเบ็ดในหน้าออโต้ฟาร์ม") return end
+		if not key or not ROD_BY_KEY[key] then notify("ยังไม่ได้เลือกเบ็ด") return end
 		runAsync(function(myId)
 			BOT.Running = true
 			if ownsRod(key) then
@@ -3234,16 +1169,26 @@ TabMan:Button({
 		end)
 	end,
 })
-
 TabMan:Button({
-	Title = "จำทิศที่ตัวละครหันอยู่ = ทิศแม่น้ำของโซนที่เลือก (ยืนที่จุดตกปลาแล้วหันไปทางแม่น้ำก่อนกด)",
+	Title = "จำจุดที่ยืนอยู่ = จุดตกปลาของโซนที่เลือก",
+	Callback = function()
+		local r = root()
+		if not r then notify("ไม่พบตัวละคร") return end
+		CFG.FishSpot[BOT.Zone] = CFG.FishSpot[BOT.Zone] or {}
+		CFG.FishSpot[BOT.Zone].stand = r.Position
+		print(("[FishBot] %s stand = Vector3.new(%.2f, %.2f, %.2f)"):format(BOT.Zone, r.Position.X, r.Position.Y, r.Position.Z))
+		notify("จำจุดยืนของ " .. BOT.Zone .. " แล้ว")
+	end,
+})
+TabMan:Button({
+	Title = "จำทิศที่หันอยู่ = ทิศแม่น้ำของโซนที่เลือก",
 	Callback = function()
 		local r = root()
 		local d = r and flatUnit(r.CFrame.LookVector)
 		if not d then notify("ไม่พบตัวละคร") return end
-		CONFIG.FaceOverride[BOT.Zone] = d
-		print(("[FishBot] ทิศแม่น้ำ %s = Vector3.new(%.4f, 0, %.4f)"):format(BOT.Zone, d.X, d.Z))
-		notify(("จำทิศแม่น้ำของ %s แล้ว"):format(BOT.Zone))
+		CFG.FaceOverride[BOT.Zone] = d
+		print(("[FishBot] %s face = Vector3.new(%.4f, 0, %.4f)"):format(BOT.Zone, d.X, d.Z))
+		notify("จำทิศแม่น้ำของ " .. BOT.Zone .. " แล้ว")
 	end,
 })
 
@@ -3254,10 +1199,9 @@ task.spawn(function()
 	while uiAlive do
 		local u, l = bagInfo()
 		local _, baits = baitCounts()
-		local txt = ("%s\nกระเป๋า: %d/%s (เต็มที่ %d) | เหยื่อ: %d\nเงินมือ: %s | ธนาคาร: %s\nกำแพงที่ล็อก: %d ชิ้น | Blockcast: %s | ใต้ดิน: %s"):format(
-			BOT.State, u, l > 0 and tostring(l) or "?", BOT.BagFull, baits, fmtMoney(getCash()), fmtMoney(getBank()),
-			Nav.hardN, hasBlockcast and "พร้อม" or "ไม่รองรับ",
-			Nav.under and ("Y " .. string.format("%.1f", CONFIG.UnderY)) or "-")
+		local txt = ("%s\nกระเป๋า: %d/%s (เต็มที่ %d) | เหยื่อ: %d\nเงินมือ: %s | ธนาคาร: %s\nโหมด: วาร์ปเก้าอี้ | เก้าอี้ค้าง: %s"):format(
+			BOT.State, u, l > 0 and tostring(l) or "?", BOT.BagFull, baits,
+			fmtMoney(getCash()), fmtMoney(getBank()), warpSeat and "มี" or "-")
 		pcall(function() statusPara:SetDesc(txt) end)
 		task.wait(1)
 	end
@@ -3266,13 +1210,13 @@ end)
 genv.__AutoDriveUI = {
 	Destroy = function()
 		uiAlive = false
-		stopBot(true)
-		if Nav.under then pcall(surfaceNow) end
-		pcall(removeUnderFloor)
+		stopBot()
+		exitSeat()
+		killSeat()
 		setFast(false)
 		if BOT.evConn then BOT.evConn:Disconnect() BOT.evConn = nil end
 		pcall(function() Window:Destroy() end)
 	end,
 }
 
-print("[FishBot] Loaded ✓ v3.7")
+print("[FishBot] Loaded ✓ v4.0 seat warp")
