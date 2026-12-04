@@ -30,17 +30,19 @@ for _, p in ipairs(POINTS) do
 end
 
 local CFG = {
-	SitWait = 0.4,
-	WarpWait = 0.4,
-	StandWait = 0.3,
+	SitWait = 0.35,
+	WarpWait = 0.35,
+	StandWait = 0.25,
 	ArriveWait = 0.35,
 	GroundOffset = 3.2,
-	SeatDrop = 1.2,
-	SeatSize = 2,
 	FindGround = true,
 	Smooth = false,
 	SlideTime = 0.35,
 	Retry = 3,
+	SitDuringAction = false,
+	RealSeat = false,
+	SeatDrop = 1.2,
+	SeatSize = 2,
 	UseFishSpot = true,
 	FishSpot = {
 		["Big Catch Pier (Lv.40)"] = { stand = Vector3.new(-431.90, 242.23, 732.49) },
@@ -92,9 +94,13 @@ local function isAlive()
 	return h ~= nil and h.Health > 0
 end
 
-local function restoreChar()
+local function humNow()
 	local c = player.Character
-	local h = c and c:FindFirstChildOfClass("Humanoid")
+	return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+local function restoreChar()
+	local h = humNow()
 	if h then pcall(function() h.PlatformStand = false h.AutoRotate = true end) end
 end
 
@@ -108,6 +114,7 @@ local FishingAction = XXSpin and XXSpin:WaitForChild("FishingAction", 5)
 local FishingEvent = XXSpin and XXSpin:WaitForChild("FishingEvent", 5)
 local ShopAction = XXSpin and XXSpin:WaitForChild("ShopAction", 5)
 local BankAction = XXSpin and XXSpin:WaitForChild("BankAction", 5)
+local StandUp = XXSpin and XXSpin:FindFirstChild("StandUp")
 
 local function tryRequire(name)
 	local m = XXSpin and XXSpin:FindFirstChild(name)
@@ -343,12 +350,13 @@ local function equipRod(rod)
 	local char = player.Character
 	if not rod or not char then return rod end
 	if rod.Parent ~= char then
-		local hum = char:FindFirstChildOfClass("Humanoid")
+		local hum = humNow()
 		if hum then hum:EquipTool(rod) task.wait(0.2) end
 	end
 	return rod
 end
 
+local sitConn, sitOn = nil, false
 local warpSeat = nil
 
 local function killSeat()
@@ -358,22 +366,54 @@ local function killSeat()
 	end
 end
 
+local function forceSit()
+	local h = humNow()
+	if h and h.Health > 0 then
+		pcall(function()
+			h.Sit = true
+			h:ChangeState(Enum.HumanoidStateType.Seated)
+		end)
+	end
+end
+
+local function startSit()
+	sitOn = true
+	forceSit()
+	if sitConn then sitConn:Disconnect() end
+	sitConn = RunService.Heartbeat:Connect(function()
+		if sitOn then forceSit() end
+	end)
+end
+
+local function stopSit()
+	sitOn = false
+	if sitConn then sitConn:Disconnect() sitConn = nil end
+	local h = humNow()
+	if h then
+		pcall(function()
+			h.Sit = false
+			h:ChangeState(Enum.HumanoidStateType.GettingUp)
+		end)
+	end
+	if StandUp then pcall(function() StandUp:FireServer() end) end
+	killSeat()
+end
+
 local function exitSeat()
-	local char = player.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not hum then return false end
-	if not hum.SeatPart then return true end
+	local h = humNow()
+	if not h then return false end
+	if not h.SeatPart then return true end
 	for _ = 1, 3 do
 		pcall(function()
-			hum.Sit = false
-			hum:ChangeState(Enum.HumanoidStateType.Jumping)
+			h.Sit = false
+			h:ChangeState(Enum.HumanoidStateType.Jumping)
 		end)
 		for _ = 1, 15 do
-			if not hum.SeatPart then return true end
+			if not h.SeatPart then return true end
 			task.wait(0.05)
 		end
 	end
-	return hum.SeatPart == nil
+	return h.SeatPart == nil
 end
 
 local function surfaceGroundAt(x, z, yRef)
@@ -408,9 +448,9 @@ local function resolvePos(pos)
 	return pos
 end
 
-local function seatWarp(pos, myId)
+local function sitWarp(pos, myId)
 	local char = player.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hum = humNow()
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	if not hum or not hrp or hum.Health <= 0 then return false end
 	if not live(myId) then return false end
@@ -423,83 +463,78 @@ local function seatWarp(pos, myId)
 	local goal = CFrame.new(pos) * rot
 	local drop = CFrame.new(0, -CFG.SeatDrop, 0)
 
-	local seat = Instance.new("Seat")
-	seat.Name = "FBSeat"
-	seat.Anchored = true
-	seat.CanCollide = false
-	seat.CanQuery = false
-	seat.CanTouch = false
-	seat.CastShadow = false
-	seat.Transparency = 1
-	seat.Size = Vector3.new(CFG.SeatSize, 0.4, CFG.SeatSize)
-	seat.CFrame = hrp.CFrame * drop
-	seat.Parent = Workspace
-	warpSeat = seat
-
-	pcall(function() seat:Sit(hum) end)
-	local t0 = os.clock()
-	while os.clock() - t0 < 1.5 do
-		if hum.Sit or hum.SeatPart then break end
-		pcall(function() seat.CFrame = hrp.CFrame * drop seat:Sit(hum) end)
-		task.wait(0.05)
+	if CFG.RealSeat then
+		local seat = Instance.new("Seat")
+		seat.Name = "FBSeat"
+		seat.Anchored = true
+		seat.CanCollide = false
+		seat.CanQuery = false
+		seat.CanTouch = false
+		seat.CastShadow = false
+		seat.Transparency = 1
+		seat.Size = Vector3.new(CFG.SeatSize, 0.4, CFG.SeatSize)
+		seat.CFrame = hrp.CFrame * drop
+		seat.Parent = Workspace
+		warpSeat = seat
+		pcall(function() seat:Sit(hum) end)
 	end
-	task.wait(CFG.SitWait)
-	if not live(myId) then killSeat() return false end
 
-	local to = goal * drop
+	startSit()
+	task.wait(CFG.SitWait)
+	if not live(myId) then stopSit() return false end
+
 	if CFG.Smooth then
-		local from = seat.CFrame
-		local t1 = os.clock()
-		while os.clock() - t1 < CFG.SlideTime do
+		local from = hrp.CFrame
+		local t0 = os.clock()
+		while os.clock() - t0 < CFG.SlideTime do
 			if not live(myId) then break end
-			local a = math.clamp((os.clock() - t1) / CFG.SlideTime, 0, 1)
-			seat.CFrame = from:Lerp(to, a)
-			pcall(function() hrp.CFrame = seat.CFrame * CFrame.new(0, CFG.SeatDrop, 0) end)
+			local a = math.clamp((os.clock() - t0) / CFG.SlideTime, 0, 1)
+			local cf = from:Lerp(goal, a)
+			pcall(function()
+				hrp.CFrame = cf
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				if warpSeat then warpSeat.CFrame = cf * drop end
+			end)
 			RunService.Heartbeat:Wait()
 		end
 	end
-	seat.CFrame = to
+
 	pcall(function()
+		if warpSeat then warpSeat.CFrame = goal * drop end
 		hrp.CFrame = goal
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
 	end)
 	task.wait(CFG.WarpWait)
-	if not live(myId) then killSeat() return false end
-
-	for _ = 1, 3 do
-		pcall(function()
-			hum.Sit = false
-			hum:ChangeState(Enum.HumanoidStateType.Jumping)
-		end)
-		local t2 = os.clock()
-		while os.clock() - t2 < 0.6 do
-			if not hum.SeatPart then break end
-			task.wait(0.05)
-		end
-		if not hum.SeatPart then break end
-	end
-
-	killSeat()
-	task.wait(CFG.StandWait)
 	pcall(function()
 		hrp.CFrame = goal
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
 	end)
+
+	if not CFG.SitDuringAction then
+		task.wait(CFG.StandWait)
+		stopSit()
+		pcall(function()
+			hrp.CFrame = goal
+			hrp.AssemblyLinearVelocity = Vector3.zero
+		end)
+	else
+		killSeat()
+	end
 	restoreChar()
 	return true
 end
 
 local function goTo(pos, label, myId)
-	BOT.State = "วาร์ปไป " .. label
+	BOT.State = "นั่ง+วาปไป " .. label
 	local target = resolvePos(pos)
 	local r = root()
 	if r and (r.Position - target).Magnitude < 5 then return true end
 	for _ = 1, math.max(1, CFG.Retry) do
-		if not live(myId) then return false end
-		if not isAlive() then return false end
-		seatWarp(target, myId)
+		if not live(myId) then stopSit() return false end
+		if not isAlive() then stopSit() return false end
+		sitWarp(target, myId)
 		local rr = root()
 		if rr and (rr.Position - target).Magnitude < 10 then
 			task.wait(CFG.ArriveWait)
@@ -507,6 +542,7 @@ local function goTo(pos, label, myId)
 		end
 		task.wait(0.2)
 	end
+	stopSit()
 	notify("ไป " .. label .. " ไม่ถึง")
 	return false
 end
@@ -646,8 +682,8 @@ local function waitAlive(myId)
 end
 
 local function fishLoop(zone, myId)
-	local char = player.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	stopSit()
+	local hum = humNow()
 	local hrp0 = root()
 	local origin = hrp0 and hrp0.Position or zone.pos
 	local spot = CFG.UseFishSpot and CFG.FishSpot[zone.name]
@@ -866,7 +902,7 @@ local function setFast(on)
 		local c = player.Character
 		local h = c and c:FindFirstChildOfClass("Humanoid")
 		local r = c and c:FindFirstChild("HumanoidRootPart")
-		if h and r and not h.SeatPart and h.MoveDirection.Magnitude > 0 then
+		if h and r and not sitOn and not h.SeatPart and h.MoveDirection.Magnitude > 0 then
 			local m, v = h.MoveDirection.Unit, r.AssemblyLinearVelocity
 			r.AssemblyLinearVelocity = Vector3.new(m.X * BOT.FastSpeed, v.Y, m.Z * BOT.FastSpeed)
 		end
@@ -893,8 +929,8 @@ local function runAsync(fn)
 			BOT.State = "ว่าง"
 			if autoToggle then pcall(function() autoToggle:Set(false) end) end
 		end
+		stopSit()
 		exitSeat()
-		killSeat()
 		restoreChar()
 		setAnchor(false)
 		busy = false
@@ -915,8 +951,8 @@ local function stopBot()
 	task.spawn(function()
 		local t0 = os.clock()
 		while busy and os.clock() - t0 < 4 do task.wait(0.1) end
+		stopSit()
 		exitSeat()
-		killSeat()
 		restoreChar()
 		setAnchor(false)
 	end)
@@ -925,14 +961,14 @@ end
 local Window = WindUI:CreateWindow({
 	Title = "Fishing Bot",
 	Icon = "fish",
-	Author = "วาร์ปเก้าอี้ · ตกปลา · ขาย · ATM · ซื้อเหยื่อ/เบ็ด",
+	Author = "นั่ง+วาป · ตกปลา · ขาย · ATM · ซื้อเหยื่อ/เบ็ด",
 	Folder = "FishBotUI",
 	Size = UDim2.fromOffset(580, 470),
 	Theme = "Dark",
 })
 
 local TabFarm = Window:Tab({ Title = "ออโต้ฟาร์ม", Icon = "fish" })
-local TabWarp = Window:Tab({ Title = "วาร์ปเก้าอี้", Icon = "armchair" })
+local TabWarp = Window:Tab({ Title = "นั่ง + วาป", Icon = "armchair" })
 local TabMan = Window:Tab({ Title = "แมนนวล", Icon = "wrench" })
 
 local statusPara = TabFarm:Paragraph({ Title = "สถานะ", Desc = "กำลังโหลด..." })
@@ -1006,20 +1042,37 @@ autoToggle = TabFarm:Toggle({
 	end,
 })
 
+TabWarp:Toggle({
+	Title = "นั่งค้างตลอด (Sit Loop)",
+	Value = false,
+	Callback = function(s)
+		if s then startSit() else stopSit() end
+	end,
+})
+TabWarp:Toggle({
+	Title = "นั่งค้างระหว่างซื้อ/ขาย/ถอน (ไม่ลุก)",
+	Value = CFG.SitDuringAction,
+	Callback = function(s) CFG.SitDuringAction = s end,
+})
+TabWarp:Toggle({
+	Title = "สร้างเก้าอี้จริงช่วยตอนวาป (Seat)",
+	Value = CFG.RealSeat,
+	Callback = function(s) CFG.RealSeat = s if not s then killSeat() end end,
+})
 TabWarp:Slider({
-	Title = "ดีเลย์หลังนั่ง (วินาที)",
+	Title = "ดีเลย์หลังเริ่มนั่ง ก่อนวาป",
 	Step = 0.05,
 	Value = { Min = 0, Max = 2, Default = CFG.SitWait },
 	Callback = function(v) CFG.SitWait = tonumber(v) or CFG.SitWait end,
 })
 TabWarp:Slider({
-	Title = "ดีเลย์หลังวาร์ป ก่อนลุก (วินาที)",
+	Title = "ดีเลย์หลังวาป ก่อนลุก",
 	Step = 0.05,
 	Value = { Min = 0, Max = 2, Default = CFG.WarpWait },
 	Callback = function(v) CFG.WarpWait = tonumber(v) or CFG.WarpWait end,
 })
 TabWarp:Slider({
-	Title = "ดีเลย์หลังลุก (วินาที)",
+	Title = "ดีเลย์ก่อนลุกจริง",
 	Step = 0.05,
 	Value = { Min = 0, Max = 2, Default = CFG.StandWait },
 	Callback = function(v) CFG.StandWait = tonumber(v) or CFG.StandWait end,
@@ -1041,20 +1094,8 @@ TabWarp:Slider({
 	Value = { Min = 0, Max = 12, Default = CFG.GroundOffset },
 	Callback = function(v) CFG.GroundOffset = tonumber(v) or CFG.GroundOffset end,
 })
-TabWarp:Slider({
-	Title = "เก้าอี้ต่ำกว่าตัวละครกี่ studs",
-	Step = 0.1,
-	Value = { Min = 0, Max = 5, Default = CFG.SeatDrop },
-	Callback = function(v) CFG.SeatDrop = tonumber(v) or CFG.SeatDrop end,
-})
-TabWarp:Slider({
-	Title = "ขนาดเก้าอี้",
-	Step = 0.5,
-	Value = { Min = 1, Max = 8, Default = CFG.SeatSize },
-	Callback = function(v) CFG.SeatSize = tonumber(v) or CFG.SeatSize end,
-})
 TabWarp:Toggle({
-	Title = "สไลด์นุ่ม ๆ แทนวาร์ปทันที",
+	Title = "สไลด์นุ่ม ๆ แทนวาปทันที",
 	Value = CFG.Smooth,
 	Callback = function(s) CFG.Smooth = s end,
 })
@@ -1065,10 +1106,16 @@ TabWarp:Slider({
 	Callback = function(v) CFG.SlideTime = tonumber(v) or CFG.SlideTime end,
 })
 TabWarp:Slider({
-	Title = "จำนวนครั้งลองวาร์ปซ้ำ",
+	Title = "จำนวนครั้งลองวาปซ้ำ",
 	Step = 1,
 	Value = { Min = 1, Max = 8, Default = CFG.Retry },
 	Callback = function(v) CFG.Retry = math.max(1, math.floor(tonumber(v) or 3)) end,
+})
+TabWarp:Slider({
+	Title = "เก้าอี้ต่ำกว่าตัวละครกี่ studs",
+	Step = 0.1,
+	Value = { Min = 0, Max = 5, Default = CFG.SeatDrop },
+	Callback = function(v) CFG.SeatDrop = tonumber(v) or CFG.SeatDrop end,
 })
 TabWarp:Toggle({
 	Title = "เปิด Fast Walk ตลอด (ตอนเดินเอง)",
@@ -1087,7 +1134,7 @@ TabWarp:Slider({
 
 local manualName = POINTS[1].name
 TabMan:Dropdown({
-	Title = "ไปยังจุด (วาร์ปเก้าอี้)",
+	Title = "ไปยังจุด (นั่ง + วาป)",
 	Values = pointNames,
 	Value = manualName,
 	Callback = function(v)
@@ -1124,11 +1171,12 @@ TabMan:Button({
 	end,
 })
 TabMan:Button({
-	Title = "ลบเก้าอี้ที่ค้างอยู่",
+	Title = "ลุก / ลบเก้าอี้ที่ค้าง",
 	Callback = function()
+		stopSit()
 		exitSeat()
-		killSeat()
-		notify("ลบเก้าอี้แล้ว")
+		restoreChar()
+		notify("ลุกแล้ว")
 	end,
 })
 TabMan:Button({
@@ -1194,14 +1242,22 @@ TabMan:Button({
 
 pcall(function() Window:SelectTab(1) end)
 
+player.CharacterAdded:Connect(function()
+	if sitOn then
+		task.wait(0.3)
+		forceSit()
+	end
+end)
+
 local uiAlive = true
 task.spawn(function()
 	while uiAlive do
 		local u, l = bagInfo()
 		local _, baits = baitCounts()
-		local txt = ("%s\nกระเป๋า: %d/%s (เต็มที่ %d) | เหยื่อ: %d\nเงินมือ: %s | ธนาคาร: %s\nโหมด: วาร์ปเก้าอี้ | เก้าอี้ค้าง: %s"):format(
+		local txt = ("%s\nกระเป๋า: %d/%s (เต็มที่ %d) | เหยื่อ: %d\nเงินมือ: %s | ธนาคาร: %s\nSit Loop: %s | เก้าอี้: %s"):format(
 			BOT.State, u, l > 0 and tostring(l) or "?", BOT.BagFull, baits,
-			fmtMoney(getCash()), fmtMoney(getBank()), warpSeat and "มี" or "-")
+			fmtMoney(getCash()), fmtMoney(getBank()),
+			sitOn and "เปิด" or "ปิด", warpSeat and "มี" or "-")
 		pcall(function() statusPara:SetDesc(txt) end)
 		task.wait(1)
 	end
@@ -1211,6 +1267,7 @@ genv.__AutoDriveUI = {
 	Destroy = function()
 		uiAlive = false
 		stopBot()
+		stopSit()
 		exitSeat()
 		killSeat()
 		setFast(false)
@@ -1219,4 +1276,4 @@ genv.__AutoDriveUI = {
 	end,
 }
 
-print("[FishBot] Loaded ✓ v4.0 seat warp")
+print("[FishBot] Loaded ✓ v5.0 sit loop warp")
